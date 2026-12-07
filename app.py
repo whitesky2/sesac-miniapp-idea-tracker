@@ -16,7 +16,8 @@ from solar import chat
 # 바꿀 자리: SYSTEM_PROMPT 와 생성 파라미터
 SYSTEM_PROMPT = (
     "너는 앱 아이디어 검색을 준비하는 도우미다. 입력이 앱 또는 서비스 아이디어인지 판별한다. "
-    "아이디어라면 입력에 실제로 담긴 개념에서 한국어 검색 키워드를 1~3개 뽑는다. "
+    "아이디어라면 입력에 실제로 담긴 핵심 개념에서 한국어 검색어를 1~3개 뽑는다. "
+    "각 검색어는 서로 독립적으로 검색할 수 있는 짧은 2~3어절 조합으로 만들고, 입력 문장 전체를 복사하지 않는다. "
     "아이디어가 아니면 is_app_idea 를 false로 하고 keywords 는 빈 배열로 둔다. "
     '반드시 JSON 객체 하나만 반환한다. 형식: {"is_app_idea": true, "keywords": ["키워드"]}. '
     "입력에 없는 기능이나 사실은 추가하지 않는다."
@@ -54,7 +55,7 @@ def feature_1(text):
         raise ValueError("응답에 검색 키워드가 없습니다")
     analysis["keywords"] = list(
         dict.fromkeys(
-            keyword.strip()
+            " ".join(keyword.split()[:3])
             for keyword in keywords
             if isinstance(keyword, str) and keyword.strip()
         )
@@ -63,26 +64,178 @@ def feature_1(text):
 
 
 def search_app_store(keywords):
-    response = requests.get(
-        APP_STORE_SEARCH_URL,
-        params={
-            "term": " ".join(keywords),
-            "entity": "software",
-            "country": "kr",
-            "limit": 20,
-        },
-        timeout=15,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    if not isinstance(payload, dict) or not isinstance(payload.get("results", []), list):
-        raise ValueError("앱스토어 응답 형식이 올바르지 않습니다")
-    results = payload.get("results", [])
-    # 스토어가 반환한 검색 순서를 유지하고, 실제 이름과 상세 링크가 있는 항목만 씁니다.
-    return [
-        app for app in results
-        if isinstance(app, dict) and app.get("trackName") and app.get("trackViewUrl")
+    search_terms = []
+    seen_terms = set()
+    for keyword in keywords:
+        if not isinstance(keyword, str) or not keyword.strip():
+            continue
+        term = " ".join(keyword.split()[:3])
+        term_key = term.casefold()
+        if term_key not in seen_terms:
+            seen_terms.add(term_key)
+            search_terms.append(term)
+
+    query_results = []
+    successful_queries = 0
+    query_errors = []
+    for term in search_terms:
+        try:
+            response = requests.get(
+                APP_STORE_SEARCH_URL,
+                params={
+                    "term": term,
+                    "entity": "software",
+                    "country": "kr",
+                    "limit": 20,
+                },
+                timeout=15,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("results", []), list):
+                raise ValueError("앱스토어 응답 형식이 올바르지 않습니다")
+            successful_queries += 1
+            query_results.append([
+                app for app in payload.get("results", [])
+                if isinstance(app, dict) and app.get("trackName") and app.get("trackViewUrl")
+            ])
+        except (requests.RequestException, ValueError) as error:
+            query_errors.append(error)
+
+    if not successful_queries and query_errors:
+        raise query_errors[0]
+
+    # 키워드별 결과를 번갈아 합쳐 특정 검색어가 목록을 독점하지 않도록 합니다.
+    merged_results = []
+    seen_apps = set()
+    max_results_per_query = max((len(results) for results in query_results), default=0)
+    for result_index in range(max_results_per_query):
+        for results in query_results:
+            if result_index >= len(results):
+                continue
+            app = results[result_index]
+            app_key = str(app.get("trackId") or app["trackViewUrl"])
+            if app_key in seen_apps:
+                continue
+            seen_apps.add(app_key)
+            merged_results.append(app)
+    return merged_results
+
+
+def parse_ai_json(result):
+    content = result["choices"][0]["message"]["content"]
+    if not isinstance(content, str):
+        raise ValueError("응답 형식이 올바르지 않습니다")
+    content = content.strip()
+    json_start = content.find("{")
+    json_end = content.rfind("}")
+    if json_start < 0 or json_end < json_start:
+        raise ValueError("응답에 오류가 있습니다.")
+    parsed = json.loads(content[json_start : json_end + 1])
+    if not isinstance(parsed, dict):
+        raise ValueError("응답 형식이 올바르지 않습니다")
+    return parsed
+
+
+def rank_app_results(idea, apps):
+    candidates = [
+        {
+            "track_id": str(app.get("trackId", "")),
+            "name": str(app.get("trackName", "")),
+            "description": str(app.get("description", ""))[:1200],
+        }
+        for app in apps
+        if app.get("trackId") and app.get("trackName") and str(app.get("description", "")).strip()
     ]
+    if not candidates:
+        return [{**app, "similarity_score": None} for app in apps]
+
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "너는 앱 아이디어와 앱스토어 검색 결과의 유사도를 비교한다. "
+                "각 앱의 앱스토어 설명과 사용자 아이디어에 실제로 적힌 기능만 근거로 0~100 정수 점수를 매긴다. "
+                "점수는 기능과 해결하려는 문제의 겹치는 정도를 나타내며, 앱 이름만으로 추측하지 않는다. "
+                "설명이 부족하면 해당 앱은 결과에서 제외한다. "
+                '반드시 JSON 객체 하나만 반환한다. 형식: {"results":[{"track_id":"앱 ID","similarity":0}]}'
+            ),
+        },
+        {
+            "role": "user",
+            "content": json.dumps(
+                {"idea": idea, "apps": candidates}, ensure_ascii=False
+            ),
+        },
+    ]
+    result = chat(messages, model=MODEL, temperature=0.1, max_tokens=1200)
+    analysis = parse_ai_json(result)
+    ranked_items = analysis.get("results")
+    if not isinstance(ranked_items, list):
+        raise ValueError("일치율 분석 결과 형식이 올바르지 않습니다")
+
+    score_by_id = {}
+    for item in ranked_items:
+        if not isinstance(item, dict):
+            continue
+        track_id = str(item.get("track_id", ""))
+        score = item.get("similarity")
+        if track_id and isinstance(score, (int, float)) and not isinstance(score, bool):
+            score_by_id[track_id] = max(0, min(100, round(score)))
+
+    ordered = [
+        {**app, "similarity_score": score_by_id.get(str(app.get("trackId", "")))}
+        for app in apps
+    ]
+    return [item for _, item in sorted(
+        enumerate(ordered),
+        key=lambda pair: (
+            pair[1]["similarity_score"] is not None,
+            pair[1]["similarity_score"] if pair[1]["similarity_score"] is not None else -1,
+            -pair[0],
+        ),
+        reverse=True,
+    )]
+
+
+def feature_2(idea, app):
+    description = str(app.get("description", "")).strip()
+    if not description:
+        return None
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "너는 앱 기획 비교 분석가다. 제공된 사용자 아이디어와 한국 애플 앱스토어의 앱 설명만 근거로 분석한다. "
+                "앱 설명에 없는 기능, 사실, 장점은 추측하지 않는다. 확인할 수 없으면 해당 배열을 비우고 reason에 이유를 쓴다. "
+                "각 배열 항목은 짧은 한국어 문장으로 작성하고, 공통점과 차이점을 구체적으로 비교한다. "
+                '반드시 JSON 객체 하나만 반환한다. 형식: {"key_features":["주요 기능"],"common_points":["공통점"],"differences":["차이점"],"reason":""}'
+            ),
+        },
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "idea": idea,
+                    "app": {
+                        "name": app.get("trackName", ""),
+                        "description": description[:5000],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        },
+    ]
+    result = chat(messages, model=MODEL, temperature=0.2, max_tokens=700)
+    analysis = parse_ai_json(result)
+    for key in ("key_features", "common_points", "differences"):
+        values = analysis.get(key)
+        if not isinstance(values, list):
+            raise ValueError("비교 분석 결과 형식이 올바르지 않습니다")
+        analysis[key] = [value.strip() for value in values if isinstance(value, str) and value.strip()][:4]
+    reason = analysis.get("reason", "")
+    analysis["reason"] = reason.strip() if isinstance(reason, str) else ""
+    return analysis
 
 
 def error_text(error):
@@ -171,13 +324,61 @@ style_markup = """
     .section-title { color:#fff; font:700 clamp(2.5rem,5vw,5rem)/.95 Arial,sans-serif; letter-spacing:-.075em; margin:0 0 1.5rem; }
     .keyword-row { display:flex; flex-wrap:wrap; gap:.5rem; margin:.4rem 0 1.5rem; }
     .keyword { background:#2929ff; color:#fff; padding:.55rem .85rem; font:600 .85rem/1 Arial,sans-serif; }
-    .app-results-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:32px; row-gap:32px; align-items:stretch; }
-    .result-card { box-sizing:border-box; min-height:12rem; padding:1.35rem; background:#fff; color:#111; border:2px solid #111; border-radius:16px; box-shadow:6px 6px 0 #2929ff; display:flex; flex-direction:column; }
-    .app-icon { display:block; width:72px; height:72px; object-fit:cover; border:1px solid #111; margin:0 0 1.2rem; }
-    .result-card .result-title { display:block; min-width:0; max-width:100%; overflow:hidden; color:#111; font:700 1.2rem/1.2 Arial,sans-serif; letter-spacing:-.04em; margin:0 0 .7rem; white-space:nowrap; text-overflow:ellipsis; }
-    .result-card p { color:#555; font:400 .88rem/1.45 Arial,sans-serif; margin:0 0 1.3rem; }
-    .result-card a { display:inline-block; align-self:flex-start; margin-top:auto; color:#fff; background:#000; padding:.7rem .9rem; font:700 .8rem/1 Arial,sans-serif; text-decoration:none; }
-    .result-card a:hover { background:#2929ff; }
+    .st-key-result_grid [data-testid="stHorizontalBlock"] { gap:32px; margin-bottom:32px; }
+    .st-key-result_grid [class*="st-key-result_card_"] { box-sizing:border-box; min-height:12rem; padding:1.35rem; background:#fff; color:#111; border:2px solid #111; border-radius:16px; box-shadow:6px 6px 0 #2929ff; }
+    .st-key-result_grid [class*="st-key-result_card_"] > div { height:100%; }
+    .st-key-result_grid [class*="st-key-result_card_"] [data-testid="stHorizontalBlock"] { margin-top:auto; }
+    .result-card-content { color:#111; display:flex; flex-direction:column; }
+    .app-icon { display:block; width:72px; height:72px; object-fit:cover; border:1px solid #111; border-radius:16px; margin:0 0 1.2rem; }
+    .result-card-content .result-title { display:block; min-width:0; max-width:100%; overflow:hidden; color:#111; font:700 1.2rem/1.2 Arial,sans-serif; letter-spacing:-.04em; margin:0 0 .7rem; white-space:nowrap; text-overflow:ellipsis; }
+    .result-card-content p { color:#555; font:400 .88rem/1.45 Arial,sans-serif; margin:0 0 1.3rem; }
+    .similarity { color:#111; font:700 .95rem/1.2 Arial,sans-serif; margin:0 0 .75rem; }
+    .similarity-score { color:#2929ff; }
+    .similarity-score::after { content:attr(data-final-score); }
+    .similarity-score.is-in-view { counter-reset:comparison-percent var(--comparison-current,0); animation:comparison-score-count 500ms steps(var(--comparison-steps),end) both; }
+    .similarity-score.is-in-view::after { content:counter(comparison-percent, decimal-leading-zero) "%"; }
+    .store-link { display:flex; align-items:center; justify-content:center; min-height:2.65rem; box-sizing:border-box; color:#fff !important; background:#000; padding:.6rem .55rem; font:700 .75rem/1.1 Arial,sans-serif; text-decoration:none !important; text-align:center; }
+    .st-key-result_grid .store-link { border-radius:16px; }
+    .store-link:hover { background:#2929ff; }
+    .st-key-result_grid [data-testid="stButton"] button { min-height:2.65rem; width:100%; color:#fff; background:#000; border:2px solid #000; border-radius:16px; font-size:.75rem; font-weight:700 !important; line-height:1.1; padding:.5rem .35rem; }
+    .st-key-result_grid [data-testid="stButton"] button p { font-weight:700 !important; }
+    .st-key-result_grid [data-testid="stButton"] button:hover { color:#fff; background:#2929ff; border-color:#2929ff; }
+    .st-key-back_to_results [data-testid="stButton"] button { background:transparent !important; color:#fff !important; border:1px solid #fff !important; box-shadow:none !important; }
+    .st-key-back_to_results [data-testid="stButton"] button p { color:#fff !important; }
+    .st-key-back_to_results [data-testid="stButton"] button:hover { background:#2929ff !important; border:0 solid #2929ff !important; color:#fff !important; }
+    .st-key-back_to_results [data-testid="stButton"] button:hover p { color:#fff !important; }
+    .comparison-page { max-width:1240px; margin:0 auto; padding:1rem 0 3rem; }
+    .comparison-page h1 { color:#fff; font:700 clamp(2.5rem,6vw,4rem)/1 Arial,sans-serif; letter-spacing:-.07em; margin:.75rem 0 .55rem; }
+    .comparison-page h2 { color:#111; font:700 1.45rem/1.2 Arial,sans-serif; letter-spacing:-.04em; margin:0 0 1rem; }
+    .comparison-kicker { color:#aaa; font:700 .8rem/1.2 Arial,sans-serif; margin:0 0 .75rem; }
+    .comparison-subtitle { color:#aaa; font:400 .95rem/1.45 Arial,sans-serif; margin:0; }
+    .comparison-layout { display:grid; grid-template-columns:minmax(250px,310px) minmax(0,1fr); gap:28px; align-items:start; margin-top:2rem; }
+    .comparison-summary, .comparison-card { box-sizing:border-box; background:#fff; color:#111; border:2px solid #111; border-radius:16px; box-shadow:6px 6px 0 #2929ff; }
+    .comparison-summary { position:sticky; top:1rem; padding:1.5rem; }
+    .comparison-icon { display:block; width:100%; height:160px; object-fit:cover; background:#eee; border:1px solid #ddd; border-radius:16px; margin:0 0 1.25rem; }
+    .comparison-icon-placeholder { width:100%; height:160px; display:flex; align-items:center; justify-content:center; background:#eee; border:1px solid #ddd; border-radius:16px; color:#555; font:600 .8rem/1.2 Arial,sans-serif; margin:0 0 1.25rem; }
+    .comparison-app-name { color:#111; font:700 1.55rem/1.15 Arial,sans-serif; letter-spacing:-.05em; margin:0 0 .4rem; }
+    .comparison-seller { color:#666; font:400 .82rem/1.4 Arial,sans-serif; margin:0; }
+    .comparison-score-box { border-top:1px solid #ddd; margin:1.35rem 0 1.1rem; padding-top:1.15rem; }
+    .comparison-score-label { color:#666; font:700 .8rem/1.2 Arial,sans-serif; }
+    @property --comparison-current { syntax:"<integer>"; inherits:false; initial-value:0; }
+    @keyframes comparison-score-count { from { --comparison-current:0; } to { --comparison-current:var(--comparison-target); } }
+    @keyframes comparison-meter-fill { from { width:0%; } to { width:var(--comparison-target); } }
+    .comparison-score { counter-reset:comparison-percent var(--comparison-current,0); animation:comparison-score-count 500ms steps(var(--comparison-steps),end) both; color:#2929ff; font:700 3.3rem/1 Arial,sans-serif; letter-spacing:-.06em; margin:.5rem 0 0; }
+    .comparison-score::after { content:counter(comparison-percent, decimal-leading-zero) "%"; }
+    .comparison-meter { height:8px; overflow:hidden; background:#e7e7e7; border-radius:999px; margin:.8rem 0 0; }
+    .comparison-meter span { display:block; height:100%; width:0%; background:#2929ff; border-radius:999px; animation:comparison-meter-fill 500ms cubic-bezier(.2,.8,.2,1) both; }
+    .comparison-store-link { display:flex; align-items:center; justify-content:center; min-height:2.8rem; width:100%; box-sizing:border-box; border-radius:16px; background:#000; color:#fff !important; font:700 .82rem/1.2 Arial,sans-serif; text-decoration:none !important; }
+    .comparison-store-link:hover { background:#2929ff; }
+    .comparison-details { display:grid; gap:20px; min-width:0; }
+    .comparison-card { padding:1.5rem 1.7rem; }
+    .comparison-section-label { color:#777; font:700 .75rem/1.2 Arial,sans-serif; margin:0 0 .65rem; }
+    .comparison-feature-list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:0; padding:0; list-style:none; }
+    .comparison-feature-list li { display:flex; align-items:flex-start; min-height:5rem; padding:1rem; background:#f3f3f3; border-radius:16px; color:#222; font:400 .9rem/1.45 Arial,sans-serif; }
+    .comparison-pair { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+    .comparison-list { margin:0; padding-left:1.15rem; color:#333; font:400 .9rem/1.65 Arial,sans-serif; }
+    .comparison-list li+li { margin-top:.45rem; }
+    .comparison-empty { color:#666; font:400 .9rem/1.5 Arial,sans-serif; margin:0; }
     .next-step { margin-top:4rem; padding:2rem; border:1px solid #454545; display:flex; justify-content:space-between; gap:2rem; align-items:flex-end; }
     .next-step h2 { color:#fff; font:700 clamp(1.8rem,3vw,3rem)/1 Arial,sans-serif; letter-spacing:-.06em; margin:.6rem 0 0; }
     .next-step p { color:#aaa; max-width:27rem; margin:0; line-height:1.5; }
@@ -188,9 +389,24 @@ style_markup = """
       .nav { display:none; }
       .hero { padding-bottom:3rem; }
       .search-panel { margin-top:1rem; padding:1.3rem; }
-      .app-results-grid { grid-template-columns:1fr; }
+      .st-key-result_grid [data-testid="stHorizontalBlock"] { gap:1.5rem; margin-bottom:1.5rem; }
+      .comparison-page { padding:0 0 2rem; }
+      .comparison-layout { grid-template-columns:1fr; gap:1.5rem; margin-top:1.5rem; }
+      .comparison-summary { position:static; }
+      .comparison-icon, .comparison-icon-placeholder { height:140px; }
+      .comparison-feature-list { grid-template-columns:1fr; }
+      .comparison-feature-list li { min-height:auto; }
+      .comparison-pair { grid-template-columns:1fr; gap:1rem; }
+      .comparison-card { padding:1.25rem; }
       .next-step { display:block; }
       .next-step p { margin-top:1rem; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .comparison-score { animation:none; }
+      .comparison-score::after { content:attr(data-final-score); }
+      .similarity-score.is-in-view { animation:none; }
+      .similarity-score::after { content:attr(data-final-score); }
+      .comparison-meter span { width:var(--comparison-target); animation:none; }
     }
     </style>
     <header class="brandbar">
@@ -199,82 +415,254 @@ style_markup = """
     """.replace("__IDEA_BACKGROUND__", background_image)
 st.markdown(style_markup, unsafe_allow_html=True)
 
-left, right = st.columns([1.12, 0.88], gap="large", vertical_alignment="center")
-with left:
+def render_comparison_page():
+    search_result = st.session_state.get("search_result")
+    selected_id = st.session_state.get("selected_app_id")
+    if not search_result:
+        st.session_state["active_page"] = "search"
+        st.rerun()
+        return
+
+    selected_app = next(
+        (app for app in search_result["apps"] if str(app.get("trackId")) == selected_id),
+        None,
+    )
+    if selected_app is None:
+        st.session_state["active_page"] = "search"
+        st.rerun()
+        return
+
+    if st.button("← 검색 결과로 돌아가기", key="back_to_results"):
+        st.session_state["active_page"] = "search"
+        st.rerun()
+
+    app_name = html.escape(str(selected_app.get("trackName", "앱")))
+    seller = html.escape(str(selected_app.get("sellerName") or "한국 앱스토어"))
+    store_url = html.escape(str(selected_app.get("trackViewUrl", "")), quote=True)
+    artwork_url = selected_app.get("artworkUrl512") or selected_app.get("artworkUrl100")
+    if isinstance(artwork_url, str) and artwork_url.startswith("https://"):
+        artwork_url = html.escape(artwork_url, quote=True)
+        app_icon = f'<img class="comparison-icon" src="{artwork_url}" alt="{app_name} 앱 아이콘">'
+    else:
+        app_icon = '<div class="comparison-icon-placeholder">앱 아이콘 없음</div>'
+
+    score = selected_app.get("similarity_score")
+    cache = st.session_state.setdefault("comparison_cache", {})
+    has_description = bool(str(selected_app.get("description", "")).strip())
+    if has_description and selected_id not in cache:
+        cache[selected_id] = run_feature(feature_2, search_result["idea"], selected_app)
+    comparison = cache.get(selected_id) if has_description else None
+
+    def render_points(points, list_class, empty_message):
+        if points:
+            items = "".join(f"<li>{html.escape(point)}</li>" for point in points)
+            return f'<ul class="{list_class}">{items}</ul>'
+        return f'<p class="comparison-empty">{html.escape(empty_message)}</p>'
+
+    if score is not None:
+        score_markup = (
+            '<div class="comparison-score-box"><div class="comparison-score-label">내 아이디어와의 일치율</div>'
+            f'<p class="comparison-score" data-final-score="{score}%" aria-label="일치율 {score}%" style="--comparison-target:{score};--comparison-steps:{max(1, score)}"></p>'
+            f'<div class="comparison-meter"><span style="--comparison-target:{score}%"></span></div></div>'
+        )
+    else:
+        score_markup = (
+            '<div class="comparison-score-box"><div class="comparison-score-label">내 아이디어와의 일치율</div>'
+            '<p class="comparison-empty">일치율을 계산하지 못했습니다.</p></div>'
+        )
+
+    if not has_description:
+        empty_message = "앱스토어 설명이 없어 비교 내용을 확인할 수 없습니다."
+    elif comparison is None:
+        empty_message = "비교 결과를 불러오지 못했습니다. 검색 결과로 돌아가 다시 시도해 주세요."
+    else:
+        empty_message = comparison.get("reason") or "앱스토어 설명에서 확인할 수 있는 내용이 부족합니다."
+
+    feature_points = comparison["key_features"] if comparison else []
+    common_points = comparison["common_points"] if comparison else []
+    difference_points = comparison["differences"] if comparison else []
     st.markdown(
-        """
-        <section class="hero">
-          <p class="eyebrow">앱 아이디어를 위한 첫 번째 걸음</p>
-          <h1>이미 나온<br><span>앱</span>이<br>있을까?</h1>
-          <p class="hero-copy">아이디어를 적으면 비슷한 앱 또는 서비스를 찾아드려요.</p>
-        </section>
-        """,
+        f'<div class="comparison-page"><p class="comparison-kicker">비교 결과 · 한국 애플 앱스토어</p>'
+        f'<h1>{app_name}</h1><p class="comparison-subtitle">앱 설명을 확인하고 내 아이디어와 비교했어요.</p>'
+        '<div class="comparison-layout">'
+        '<aside class="comparison-summary">'
+        f'{app_icon}<h2 class="comparison-app-name">{app_name}</h2><p class="comparison-seller">{seller}</p>'
+        f'{score_markup}<a class="comparison-store-link" href="{store_url}" target="_blank" rel="noopener noreferrer">앱스토어에서 보기</a>'
+        '</aside><div class="comparison-details">'
+        '<section class="comparison-card"><p class="comparison-section-label">앱스토어 설명</p><h2>주요 기능</h2>'
+        f'{render_points(feature_points, "comparison-feature-list", empty_message)}</section>'
+        '<div class="comparison-pair">'
+        '<section class="comparison-card"><p class="comparison-section-label">공통점</p><h2>내 아이디어와 겹치는 점</h2>'
+        f'{render_points(common_points, "comparison-list", empty_message)}</section>'
+        '<section class="comparison-card"><p class="comparison-section-label">차이점</p><h2>더 확인할 부분</h2>'
+        f'{render_points(difference_points, "comparison-list", empty_message)}</section>'
+        '</div></div></div></div>',
         unsafe_allow_html=True,
     )
 
-with right:
-    with st.container(key="search_panel"):
-        st.markdown(
-            '<h2 style="color:#111;font:700 1.35rem/1.2 Arial,sans-serif;letter-spacing:-.04em;margin:0 0 .35rem">아이디어 검색</h2><p style="color:#555;font:400 .9rem/1.45 Arial,sans-serif;margin:0 0 1rem">만들고 싶은 앱이나 서비스를 설명해 주세요.</p>',
-            unsafe_allow_html=True,
-        )
-        with st.form("idea_search_form"):
-            text = st.text_area("앱 또는 서비스 아이디어", height=150, placeholder="예: 영수증을 찍으면 지출을 분류하고 예산을 알려주는 가계부 앱")
-            submitted = st.form_submit_button("비슷한 앱 검색하기")
 
-if not os.getenv("UPSTAGE_API_KEY"):
-    st.warning("API 키가 없습니다. " + KEY_HELP)
+def render_search_results(search_result):
+    apps = search_result["apps"]
+    analysis = search_result["analysis"]
+    keywords = analysis.get("keywords", [])
+    keyword_html = "".join(
+        f'<span class="keyword">{html.escape(keyword)}</span>' for keyword in keywords
+    )
+    st.markdown(
+        f'<p class="section-kicker">추출한 검색어</p><div class="keyword-row">{keyword_html}</div>'
+        '<p class="section-kicker">한국 애플 앱스토어 · 일치율 높은 순</p>'
+        '<div class="section-title" role="heading" aria-level="2">이미 있는 앱</div>',
+        unsafe_allow_html=True,
+    )
+    if not apps:
+        st.info("앱스토어에서 관련 앱을 찾지 못했습니다. 다른 키워드로 다시 시도해 주세요.")
+        return
 
-if submitted:
-    if not text.strip():
-        st.info("입력 칸이 비어 있습니다. 내용을 적은 뒤 다시 누릅니다.")  # 빈 입력은 호출하지 않습니다
-    else:
-        analysis = run_feature(feature_1, text)
-        if analysis:
-            if not analysis["is_app_idea"]:
-                st.info("앱 또는 서비스 아이디어를 입력해 주세요. 입력 내용을 앱 아이디어로 판단하지 못했습니다.")
-            elif not analysis["keywords"]:
-                st.info("검색할 키워드를 찾지 못했습니다. 아이디어를 조금 더 구체적으로 적어 주세요.")
-            else:
-                keyword_html = "".join(
-                    f'<span class="keyword">{html.escape(keyword)}</span>'
-                    for keyword in analysis["keywords"]
-                )
-                st.markdown(
-                    f'<p class="section-kicker">추출한 검색어</p><div class="keyword-row">{keyword_html}</div>',
-                    unsafe_allow_html=True,
-                )
-                try:
-                    with st.spinner("한국 앱스토어에서 검색하고 있습니다"):
-                        apps = search_app_store(analysis["keywords"])
-                except requests.RequestException:
-                    st.error("애플 앱스토어에 연결하지 못했습니다. 잠시 뒤 다시 검색해 주세요.")
-                    apps = None
-                except ValueError:
-                    st.error("애플 앱스토어가 예상과 다른 응답을 돌려줬습니다. 잠시 뒤 다시 검색해 주세요.")
-                    apps = None
-
-                if apps:
-                    st.markdown(
-                        '<p class="section-kicker">한국 애플 앱스토어 검색 결과</p><div class="section-title" role="heading" aria-level="2">이미 있는 앱</div>',
-                        unsafe_allow_html=True,
-                    )
-                    result_cards = []
-                    for app in apps:
-                        name = html.escape(str(app["trackName"]))
+    with st.container(key="result_grid"):
+        for row_start in range(0, len(apps), 3):
+            columns = st.columns(3, gap="large")
+            for offset, app in enumerate(apps[row_start : row_start + 3]):
+                app_index = row_start + offset
+                track_id = str(app.get("trackId", app_index))
+                with columns[offset]:
+                    with st.container(key=f"result_card_{app_index}_{track_id}"):
+                        name = html.escape(str(app.get("trackName", "이름 없는 앱")))
                         seller = html.escape(str(app.get("sellerName") or "한국 앱스토어"))
-                        url = html.escape(str(app["trackViewUrl"]), quote=True)
                         artwork_url = app.get("artworkUrl512") or app.get("artworkUrl100")
                         icon = ""
                         if isinstance(artwork_url, str) and artwork_url.startswith("https://"):
                             icon_url = html.escape(artwork_url, quote=True)
                             icon = f'<img class="app-icon" src="{icon_url}" alt="{name} 앱 아이콘">'
-                        result_cards.append(
-                            f'<article class="result-card">{icon}<div class="result-title" role="heading" aria-level="3">{name}</div><p>{seller}<br>한국 애플 앱스토어</p><a href="{url}" target="_blank" rel="noopener noreferrer">앱스토어에서 보기</a></article>'
+                        score = app.get("similarity_score")
+                        similarity = (
+                            f'일치율: <span class="similarity-score" data-final-score="{score}%" '
+                            f'aria-label="일치율 {score}%" style="--comparison-target:{score};'
+                            f'--comparison-steps:{max(1, score)}"></span>'
+                            if score is not None
+                            else "일치율: 분석 불가"
                         )
-                    st.markdown(
-                        f'<div class="app-results-grid">{"".join(result_cards)}</div>',
-                        unsafe_allow_html=True,
-                    )
-                elif apps == []:
-                    st.info("앱스토어에서 관련 앱을 찾지 못했습니다. 다른 키워드로 다시 시도해 주세요.")
+                        url = html.escape(str(app.get("trackViewUrl", "")), quote=True)
+                        st.markdown(
+                                f'<div class="result-card-content">{icon}<p class="similarity">{similarity}</p>'
+                            f'<div class="result-title" role="heading" aria-level="3">{name}</div>'
+                            f'<p>{seller}<br>한국 애플 앱스토어</p></div>',
+                            unsafe_allow_html=True,
+                        )
+                        store_column, compare_column = st.columns(2, gap="small")
+                        with store_column:
+                            st.markdown(
+                                f'<a class="store-link" href="{url}" target="_blank" rel="noopener noreferrer">앱스토어에서 보기</a>',
+                                unsafe_allow_html=True,
+                            )
+                        with compare_column:
+                            if st.button(
+                                "비교결과 보기",
+                                key=f"compare_app_{app_index}_{track_id}",
+                                use_container_width=True,
+                            ):
+                                st.session_state["selected_app_id"] = track_id
+                                st.session_state["active_page"] = "comparison"
+                                st.session_state.setdefault("comparison_cache", {}).pop(track_id, None)
+                                st.rerun()
+
+    st.html(
+        """
+        <script>
+        (() => {
+          window.__ideaTrackerScoreObserver?.disconnect();
+          window.__ideaTrackerScoreMutationObserver?.disconnect();
+
+          const observer = new IntersectionObserver((entries) => {
+            for (const entry of entries) {
+              entry.target.classList.toggle("is-in-view", entry.isIntersecting);
+            }
+          }, { threshold: 0.25 });
+
+          const observeScores = () => {
+            document.querySelectorAll(".similarity-score").forEach((score) => observer.observe(score));
+          };
+
+          observeScores();
+          const mutationObserver = new MutationObserver(observeScores);
+          mutationObserver.observe(document.body, { childList: true, subtree: true });
+          window.__ideaTrackerScoreObserver = observer;
+          window.__ideaTrackerScoreMutationObserver = mutationObserver;
+        })();
+        </script>
+        """,
+        unsafe_allow_javascript=True,
+    )
+
+
+if not os.getenv("UPSTAGE_API_KEY"):
+    st.warning("API 키가 없습니다. " + KEY_HELP)
+
+if st.session_state.get("active_page") == "comparison":
+    render_comparison_page()
+else:
+    left, right = st.columns([1.12, 0.88], gap="large", vertical_alignment="center")
+    with left:
+        st.markdown(
+            """
+            <section class="hero">
+              <p class="eyebrow">앱 아이디어를 위한 첫 번째 걸음</p>
+              <h1>이미 나온<br><span>앱</span>이<br>있을까?</h1>
+              <p class="hero-copy">아이디어를 적으면 비슷한 앱 또는 서비스를 찾아드려요.</p>
+            </section>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    with right:
+        with st.container(key="search_panel"):
+            st.markdown(
+                '<h2 style="color:#111;font:700 1.35rem/1.2 Arial,sans-serif;letter-spacing:-.04em;margin:0 0 .35rem">아이디어 검색</h2><p style="color:#555;font:400 .9rem/1.45 Arial,sans-serif;margin:0 0 1rem">만들고 싶은 앱이나 서비스를 설명해 주세요.</p>',
+                unsafe_allow_html=True,
+            )
+            with st.form("idea_search_form"):
+                text = st.text_area(
+                    "앱 또는 서비스 아이디어",
+                    height=150,
+                    key="idea_input",
+                    placeholder="예: 영수증을 찍으면 지출을 분류하고 예산을 알려주는 가계부 앱",
+                )
+                submitted = st.form_submit_button("비슷한 앱 검색하기")
+
+    if submitted:
+        st.session_state.pop("search_result", None)
+        st.session_state.pop("selected_app_id", None)
+        st.session_state.pop("comparison_cache", None)
+        st.session_state["active_page"] = "search"
+        if not text.strip():
+            st.info("입력 칸이 비어 있습니다. 내용을 적은 뒤 다시 누릅니다.")
+        else:
+            analysis = run_feature(feature_1, text)
+            if analysis:
+                if not analysis["is_app_idea"]:
+                    st.info("앱 또는 서비스 아이디어를 입력해 주세요. 입력 내용을 앱 아이디어로 판단하지 못했습니다.")
+                elif not analysis["keywords"]:
+                    st.info("검색할 키워드를 찾지 못했습니다. 아이디어를 조금 더 구체적으로 적어 주세요.")
+                else:
+                    try:
+                        with st.spinner("한국 앱스토어에서 검색하고 있습니다"):
+                            apps = search_app_store(analysis["keywords"])
+                    except requests.RequestException:
+                        st.error("애플 앱스토어에 연결하지 못했습니다. 잠시 뒤 다시 검색해 주세요.")
+                        apps = None
+                    except ValueError:
+                        st.error("애플 앱스토어가 예상과 다른 응답을 돌려줬습니다. 잠시 뒤 다시 검색해 주세요.")
+                        apps = None
+
+                    if apps is not None:
+                        ranked_apps = run_feature(rank_app_results, text, apps) if apps else []
+                        if ranked_apps is None:
+                            ranked_apps = [{**app, "similarity_score": None} for app in apps]
+                        st.session_state["search_result"] = {
+                            "idea": text,
+                            "analysis": analysis,
+                            "apps": ranked_apps,
+                        }
+
+    search_result = st.session_state.get("search_result")
+    if search_result:
+        render_search_results(search_result)
