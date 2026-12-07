@@ -335,19 +335,33 @@ st.set_page_config(page_title="아이디어 트래커", page_icon="●", layout=
 style_markup = """
     <style>
     body { background-color: black;}
-    :root { color-scheme: dark; }
+    :root { color-scheme: dark; --idea-background-image:url("data:image/png;base64,__IDEA_BACKGROUND__"); }
     [data-testid="stAppViewContainer"] {
       color: #fff;
       background-color: #000;
     }
     [data-testid="stMain"] {
+      position:relative;
+      isolation:isolate;
       background-color: #000;
-      background-image: linear-gradient(rgba(0,0,0,.18), rgba(0,0,0,.18)), url("data:image/png;base64,__IDEA_BACKGROUND__");
-      background-position: center top, calc(100% - 220px) top;
-      background-size: cover, auto 100vh;
-      background-repeat: no-repeat, no-repeat;
-      background-attachment: local, local;
+      background-image: linear-gradient(rgba(0,0,0,.18), rgba(0,0,0,.18));
+      background-position: center top;
+      background-size: cover;
+      background-repeat: no-repeat;
+      background-attachment: local;
     }
+    .idea-background { position:absolute; top:-1rem; right:calc(50% - 50vw + 220px); z-index:-1; width:177.58vh; height:100vh; pointer-events:none; }
+    .idea-background::after { content:""; position:absolute; inset:0; background:rgba(0,0,0,.18); pointer-events:none; }
+    .idea-background-piece { position:absolute; inset:0; display:block; background-image:var(--idea-background-image); background-position:center; background-size:100% 100%; background-repeat:no-repeat; animation:idea-background-float 2s ease-in-out infinite; }
+    .idea-background-phone { clip-path:inset(1% 81.3% 43.5% 0); --float-distance:-10px; animation-delay:-.35s; }
+    .idea-background-tile-top { clip-path:inset(4.3% 72.1% 81.5% 20.1%); --float-distance:-13px; animation-delay:-1.1s; }
+    .idea-background-search { clip-path:inset(0 0 61.4% 74.5%); --float-distance:-9px; animation-delay:-.7s; }
+    .idea-background-receipt { clip-path:inset(38.4% 1.5% 35.8% 81.8%); --float-distance:-11px; animation-delay:-1.45s; }
+    .idea-background-map { clip-path:inset(56.3% 80.4% 23.2% 5.4%); --float-distance:-14px; animation-delay:-.9s; }
+    .idea-background-chat { clip-path:inset(79.6% 76.5% 0 10.5%); --float-distance:-8px; animation-delay:-.2s; }
+    .idea-background-tile-middle { clip-path:inset(61.2% 20.5% 25.5% 70.2%); --float-distance:-12px; animation-delay:-1.3s; }
+    .idea-background-cap { clip-path:inset(78.5% 5.3% 2.1% 83.3%); --float-distance:-9px; animation-delay:-.55s; }
+    @keyframes idea-background-float { 0%,100% { transform:translateY(0); } 50% { transform:translateY(var(--float-distance,-10px)); } }
     [data-testid="stHeader"] { background: #000; }
     [data-testid="stHeader"] { visibility: hidden; height: 0; }
     [data-testid="stToolbar"], #MainMenu, footer { visibility: hidden; }
@@ -441,7 +455,8 @@ style_markup = """
     .next-step p { color:#aaa; max-width:27rem; margin:0; line-height:1.5; }
     @media (max-width: 760px) {
       [data-testid="stMainBlockContainer"] { padding:1rem 1.2rem 3rem; }
-      [data-testid="stMain"] { background-position:center top, center top; background-size:cover, 100vw auto; }
+      [data-testid="stMain"] { background-position:center top; background-size:cover; }
+      .idea-background { top:-1rem; right:auto; left:calc(50% - 50vw); width:100vw; height:56.35vw; }
       .brandbar { margin-bottom:3.4rem; }
       .nav { display:none; }
       .hero { padding-bottom:3rem; }
@@ -459,6 +474,7 @@ style_markup = """
       .next-step p { margin-top:1rem; }
     }
     @media (prefers-reduced-motion: reduce) {
+      .idea-background-piece { animation:none; }
       .comparison-score { animation:none; }
       .comparison-score::after { content:attr(data-final-score); }
       .similarity-score.is-in-view { animation:none; }
@@ -466,6 +482,16 @@ style_markup = """
       .comparison-meter span { width:var(--comparison-target); animation:none; }
     }
     </style>
+    <div class="idea-background" aria-hidden="true">
+      <span class="idea-background-piece idea-background-phone"></span>
+      <span class="idea-background-piece idea-background-tile-top"></span>
+      <span class="idea-background-piece idea-background-search"></span>
+      <span class="idea-background-piece idea-background-receipt"></span>
+      <span class="idea-background-piece idea-background-map"></span>
+      <span class="idea-background-piece idea-background-chat"></span>
+      <span class="idea-background-piece idea-background-tile-middle"></span>
+      <span class="idea-background-piece idea-background-cap"></span>
+    </div>
     <header class="brandbar">
       <div class="brand">아이디어 트래커</div>
     </header>
