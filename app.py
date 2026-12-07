@@ -5,6 +5,7 @@ import base64
 import html
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 import requests
@@ -30,6 +31,73 @@ APP_STORE_SEARCH_URL = "https://itunes.apple.com/search"
 KEY_HELP = ".env 파일에 UPSTAGE_API_KEY=키 한 줄을 적고 저장합니다. 배포한 앱은 Streamlit Secrets 에 같은 이름으로 넣습니다."
 
 
+class SolarJSONParseError(ValueError):
+    """Solar 응답의 JSON을 읽지 못했을 때 표시할 오류입니다."""
+
+
+def log_solar_json_error(operation, detail):
+    timestamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
+    log_path = Path(__file__).with_name("log.txt")
+    try:
+        with log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(f"\n[{timestamp}] {operation}\n{detail}\n")
+        return True
+    except OSError:
+        # 로그 파일을 쓸 수 없어도 화면에는 파싱 오류를 알립니다.
+        return False
+
+
+def parse_solar_json_object(content, operation, expected_keys=()):
+    if not isinstance(content, str):
+        detail = "Solar 응답 내용이 문자열 형식이 아닙니다."
+        logged = log_solar_json_error(operation, detail)
+        log_notice = "자세한 내용은 log.txt를 확인해 주세요." if logged else "log.txt에 오류를 기록하지 못했습니다."
+        raise SolarJSONParseError(f"{detail} {log_notice}")
+
+    decoder = json.JSONDecoder()
+    parse_errors = []
+    valid_objects = []
+    for start, character in enumerate(content):
+        if character != "{":
+            continue
+        try:
+            parsed, _ = decoder.raw_decode(content, start)
+        except json.JSONDecodeError as error:
+            parse_errors.append(error)
+            continue
+        if isinstance(parsed, dict):
+            if not expected_keys or all(key in parsed for key in expected_keys):
+                return parsed
+            valid_objects.append(parsed)
+
+    if valid_objects:
+        return valid_objects[0]
+
+    if parse_errors:
+        error = max(parse_errors, key=lambda item: item.pos)
+        if error.msg == "Expecting ',' delimiter":
+            cause = "쉼표가 필요한 위치"
+        elif error.msg == "Expecting ':' delimiter":
+            cause = "콜론이 필요한 위치"
+        elif "property name" in error.msg:
+            cause = "객체의 키를 큰따옴표로 감싸야 하는 위치"
+        elif "Unterminated string" in error.msg:
+            cause = "문자열의 닫는 따옴표가 필요한 위치"
+        elif "Expecting value" in error.msg:
+            cause = "JSON 값이 필요한 위치"
+        else:
+            cause = "JSON 구문을 확인해야 하는 위치"
+        detail = f"{error.lineno}행 {error.colno}열: {cause}"
+    else:
+        detail = "Solar 응답에서 JSON 객체를 찾지 못했습니다."
+
+    logged = log_solar_json_error(operation, detail)
+    log_notice = "자세한 내용은 log.txt를 확인해 주세요." if logged else "log.txt에 오류를 기록하지 못했습니다."
+    raise SolarJSONParseError(
+        f"Solar 응답을 JSON으로 해석하지 못했습니다 ({detail}). {log_notice}"
+    )
+
+
 # 바꿀 자리: 기능 함수 두 자리. 기능 1 은 예시입니다. 기능 2 는 같은 모양으로 이 아래에 만듭니다
 def feature_1(text):
     messages = [
@@ -38,15 +106,9 @@ def feature_1(text):
     ]
     result = chat(messages, model=MODEL, temperature=TEMPERATURE, max_tokens=MAX_TOKENS)
     content = result["choices"][0]["message"]["content"]
-    if not isinstance(content, str):
-        raise ValueError("응답 형식이 올바르지 않습니다")
-    content = content.strip()
-    json_start = content.find("{")
-    json_end = content.rfind("}")
-    if json_start < 0 or json_end < json_start:
-        raise ValueError("응답에 오류가 있습니다.")
-
-    analysis = json.loads(content[json_start : json_end + 1])
+    analysis = parse_solar_json_object(
+        content, "아이디어 판별·검색어 추출", ("is_app_idea", "keywords")
+    )
     if not isinstance(analysis, dict) or not isinstance(analysis.get("is_app_idea"), bool):
         raise ValueError("응답 형식이 올바르지 않습니다")
 
@@ -122,19 +184,9 @@ def search_app_store(keywords):
     return merged_results
 
 
-def parse_ai_json(result):
+def parse_ai_json(result, operation, expected_keys=()):
     content = result["choices"][0]["message"]["content"]
-    if not isinstance(content, str):
-        raise ValueError("응답 형식이 올바르지 않습니다")
-    content = content.strip()
-    json_start = content.find("{")
-    json_end = content.rfind("}")
-    if json_start < 0 or json_end < json_start:
-        raise ValueError("응답에 오류가 있습니다.")
-    parsed = json.loads(content[json_start : json_end + 1])
-    if not isinstance(parsed, dict):
-        raise ValueError("응답 형식이 올바르지 않습니다")
-    return parsed
+    return parse_solar_json_object(content, operation, expected_keys)
 
 
 def rank_app_results(idea, apps):
@@ -169,7 +221,7 @@ def rank_app_results(idea, apps):
         },
     ]
     result = chat(messages, model=MODEL, temperature=0.1, max_tokens=1200)
-    analysis = parse_ai_json(result)
+    analysis = parse_ai_json(result, "앱 유사도 계산", ("results",))
     ranked_items = analysis.get("results")
     if not isinstance(ranked_items, list):
         raise ValueError("일치율 분석 결과 형식이 올바르지 않습니다")
@@ -227,7 +279,10 @@ def feature_2(idea, app):
         },
     ]
     result = chat(messages, model=MODEL, temperature=0.2, max_tokens=700)
-    analysis = parse_ai_json(result)
+    analysis = parse_ai_json(
+        result, "앱 주요 기능·공통점·차이점 분석",
+        ("key_features", "common_points", "differences"),
+    )
     for key in ("key_features", "common_points", "differences"):
         values = analysis.get(key)
         if not isinstance(values, list):
@@ -261,6 +316,8 @@ def run_feature(feature, *inputs):
     try:
         with st.spinner("앱 서비스를 찾아보고 있습니다."):
             return feature(*inputs)
+    except SolarJSONParseError as error:
+        st.error(str(error))
     except (KeyError, IndexError, ValueError):  # 답이 예상과 다른 모양일 때
         st.error("답변에 오류가 있습니다. 잠시 뒤 다시 누릅니다.")
     except requests.RequestException as error:
