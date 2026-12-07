@@ -32,38 +32,45 @@
 
 ```mermaid
 flowchart TD
-    User["사용자<br/>아이디어 입력"] --> App["app.py<br/>Streamlit 화면과 흐름 제어"]
+    User["사용자"] -->|아이디어 입력·검색 제출| UI["app.py<br/>Streamlit 화면·세션 상태·흐름 제어"]
+    UI --> Check{"빈 입력인가?"}
+    Check -->|예| Notice["화면에 입력 안내"]
+    Check -->|아니요| Runner["run_feature<br/>API 키 확인·오류 안내"]
+    Runner -->|키 없음 또는 호출 오류| Notice
+    Runner --> F1["feature_1<br/>아이디어 판별·검색어 1~3개 추출"]
 
-    App -->|아이디어 문장| F1["run_feature → feature_1<br/>아이디어 판별·키워드 추출"]
-    F1 -->|프롬프트| Chat["solar.py<br/>chat()"]
+    F1 -->|messages·모델 설정| Chat["solar.py<br/>chat()"]
     Chat -->|요청| Solar["Upstage Solar API"]
-    Solar -->|분석 JSON| Chat
-    Chat -->|키워드와 판별 결과| F1
-    F1 -->|검색 키워드| App
+    Solar -->|응답 JSON| Chat
+    Chat -->|응답 내용| Parse["app.py<br/>JSON 객체 파싱·응답 검증"]
+    Parse -->|아이디어 아님 또는 키워드 없음| Notice
+    Parse -->|파싱 실패 상세 기록| Log["log.txt"]
+    Parse -->|화면에 파싱 오류 안내| Notice
+    Parse -->|유효한 키워드| Search["search_app_store<br/>키워드별 검색 요청"]
 
-    App -->|한국어 키워드 검색| Store["Apple Search API<br/>한국 앱스토어"]
-    Store -->|앱 이름·설명·스토어 링크| App
-    App -->|아이디어와 앱 후보| Rank["run_feature → rank_app_results<br/>유사도 점수 계산·정렬"]
-    Rank --> Chat
-    Chat -->|유사도 분석 요청| Solar
-    Solar -->|앱별 점수 JSON| Chat
-    Chat -->|점수 결과| Rank
-    Rank -->|정렬된 앱 목록| App
-    App -->|앱 카드 표시| User
+    Search -->|country=kr, 각 키워드 limit=20| Store["Apple Search API<br/>한국 앱스토어"]
+    Store -->|키워드별 앱 결과| Merge["app.py<br/>검색 결과를 번갈아 합치고<br/>trackId 또는 URL로 중복 제거"]
+    Store -->|모든 키워드 요청 실패| Notice
+    Merge --> Runner
+    Runner --> Rank["rank_app_results<br/>아이디어와 앱 설명으로 점수 계산·정렬"]
+    Rank -->|아이디어·앱 설명| Chat
+    Parse -->|Solar 점수 응답 파싱| Rank
+    Rank -->|점수가 있는 앱 우선, 미분석 앱은 뒤에 배치| Results["app.py<br/>검색 결과 카드 표시"]
+    Results --> User
 
-    User -->|비교결과 보기 선택| App
-    App -->|아이디어와 선택한 앱 설명| F2["run_feature → feature_2<br/>주요 기능·공통점·차이점 분석"]
-    F2 --> Chat
-    Chat -->|비교 분석 요청| Solar
-    Solar -->|비교 분석 JSON| Chat
-    Chat -->|비교 내용| F2
-    F2 -->|분석 결과| App
-    App -->|상세 화면 표시| User
+    User -->|비교결과 보기 클릭| UI
+    UI -->|선택한 앱 ID·아이디어| Runner
+    Runner --> F2["feature_2<br/>주요 기능·공통점·차이점 분석"]
+    F2 -->|앱 설명이 있을 때만 요청| Chat
+    Parse -->|비교 분석 응답 파싱| F2
+    F2 -->|결과를 세션 캐시에 저장| Detail["app.py<br/>비교 상세 화면 표시"]
+    Detail --> User
+    User -->|검색 결과로 돌아가기| Results
 ```
 
-- `app.py`가 입력 검증, 기능 호출, 한국 앱스토어 검색, 결과 정렬과 화면 표시를 담당합니다.
-- `feature_1`은 아이디어에서 검색 키워드를 받고, `rank_app_results`는 앱 설명을 바탕으로 유사도를 계산합니다. 두 기능 모두 `solar.py`의 `chat()`을 통해 Solar와 통신합니다.
-- 사용자가 앱 비교를 선택하면 `feature_2`가 같은 경로로 주요 기능·공통점·차이점을 분석하고, 결과가 `app.py`를 거쳐 상세 화면에 표시됩니다.
+- `app.py`는 빈 입력과 아이디어 판별 결과를 확인한 뒤 Solar로 검색어를 추출하고, 키워드마다 한국 앱스토어를 조회합니다. 검색 결과는 순서를 섞어 합치고 앱 ID 또는 URL 기준으로 중복을 제거합니다.
+- 유사도 분석은 아이디어와 앱스토어 설명을 Solar에 보내 계산합니다. 점수가 있는 앱을 먼저 정렬해 카드로 보여주며, 파싱에 실패하면 오류 내용을 `log.txt`에 남깁니다.
+- 사용자가 앱 카드에서 비교를 누르면 선택한 앱 설명으로 주요 기능·공통점·차이점을 분석하고, 결과를 세션 캐시에 저장해 상세 화면에 표시합니다. 앱 설명이 없으면 Solar 비교 호출을 하지 않습니다.
 
 ### 핵심 AI 코드
 
@@ -228,6 +235,7 @@ Codex 가 파일을 바꿀 때마다 아래 표에 한 줄씩 더합니다(AGENT
 | 2026-12-07 | 앱스토어 검색어 분리와 결과 통합 | `app.py`, `README.md` | 짧은 검색어를 개별 조회하고 결과를 번갈아 합쳐 앱 ID 기준 중복 제거 후 유사도 분석에 전달 |
 | 2026-12-07 | Solar JSON 파싱 오류 기록 추가 | `app.py`, `log.txt`, `README.md` | Solar 응답에서 JSON 객체를 찾아 파싱하고 실패 위치·원인을 log.txt에 기록하도록 변경 |
 | 2026-12-07 | 배경 이미지 요소별 부유 애니메이션 적용 | `app.py`, `README.md` | 투명 배경 요소 8개를 CSS 영역별로 분리해 각각 다른 위상으로 2초 위아래 이동 적용 |
+| 2026-12-08 | README 시스템 구조도와 설명 최신화 | `README.md` | 키워드별 스토어 검색·중복 제거·유사도 분석·비교 상세 호출·JSON 오류 기록을 현재 코드 흐름에 맞춰 반영 |
 
 ## 웹 디자인 참조 링크
 
