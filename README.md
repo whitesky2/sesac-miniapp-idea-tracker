@@ -6,7 +6,9 @@
 
 ## 공개 URL
 
-https://sesac-miniapp-idea-tracker-eqqgag3cv8sf9owsmbnthc.streamlit.app
+ 미니앱 url : https://sesac-miniapp-idea-tracker-eqqgag3cv8sf9owsmbnthc.streamlit.app
+
+발표자료 url: https://sesac-miniapp-idea-tracker-presenta.vercel.app
 
 ## 파일 안내
 
