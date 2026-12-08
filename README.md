@@ -236,7 +236,17 @@ Codex 가 파일을 바꿀 때마다 아래 표에 한 줄씩 더합니다(AGENT
 | 2026-12-07 | Solar JSON 파싱 오류 기록 추가 | `app.py`, `log.txt`, `README.md` | Solar 응답에서 JSON 객체를 찾아 파싱하고 실패 위치·원인을 log.txt에 기록하도록 변경 |
 | 2026-12-07 | 배경 이미지 요소별 부유 애니메이션 적용 | `app.py`, `README.md` | 투명 배경 요소 8개를 CSS 영역별로 분리해 각각 다른 위상으로 2초 위아래 이동 적용 |
 | 2026-12-08 | README 시스템 구조도와 설명 최신화 | `README.md` | 키워드별 스토어 검색·중복 제거·유사도 분석·비교 상세 호출·JSON 오류 기록을 현재 코드 흐름에 맞춰 반영 |
+| 2026-12-08 | 발표 자료 제작 | `presentation/index.html`, `README.md` | 요건.md의 문제·해결·구현·검증·시연을 5장 3분 분량의 레퍼런스 스타일 슬라이드로 구성 |
+| 2026-12-08 | 표지 문구 순차 등장 효과 추가 | `presentation/index.html`, `README.md` | 첫 페이지의 제목·설명·대상 표시를 0.7초 간격으로 위로 떠오르며 나타나게 함 |
+| 2026-12-08 | 요건.md 기반 40초 모션 그래픽 쇼릴 제작 | `presentation/motion/showreel.html`, `presentation/motion/showreel_audio.wav`, `presentation/motion/showreel.mp4` | 문제·해결·구현·검증·시연을 손그림 화이트보드와 앱 브랜드 스타일로 연출한 1080p 60fps 영상과 합성 사운드트랙 제작 |
+| 2026-12-08 | 2페이지 항목 순차 등장 효과 추가 | `presentation/index.html`, `README.md` | 2페이지의 세 항목이 0.7초 간격으로 차례대로 나타나도록 조정하고 첫 페이지의 공통 애니메이션 규칙으로 통합 |
+| 2026-12-08 | 3페이지 항목 순차 등장 효과 추가 | `presentation/index.html`, `README.md` | 구현 흐름의 세 항목을 같은 위로 떠오르는 효과로 0.7초 간격 재생 |
+| 2026-12-08 | 4페이지 점검 항목 순차 등장 효과 추가 | `presentation/index.html`, `README.md` | 세 가지 점검 항목과 체크 항목이 같은 등장 효과로 0.7초 간격 재생되도록 적용 |
+| 2026-12-08 | 5페이지 시연 입력 순차 등장 효과 추가 | `presentation/index.html`, `README.md` | 네 가지 시연 입력 항목이 같은 등장 효과로 0.7초 간격 재생되도록 적용 |
+| 2026-12-08 | 표지와 해결 페이지 사이에 모션 그래픽 삽입 | `presentation/index.html`, `README.md` | 쇼릴 영상을 전체 화면 슬라이드로 추가하고 탐색 시 재생·이탈 시 일시정지, 페이지 번호와 재생 시간 갱신 |
+| 2026-12-08 | 표지 뒤 영상 슬라이드 표시 오류 수정 | `presentation/index.html`, `README.md` | 영상 전용 CSS가 비활성 슬라이드까지 표시하던 원인을 제거해 표지가 첫 장에 보이도록 수정 |
 
-## 웹 디자인 참조 링크
+## 참조 링크
 
-https://about.centra.com
+미니 앱 디자인 레퍼런스: https://about.centra.com
+모션그래픽 레퍼런스: https://jasonzhu.ai/en/prompts/claude-opus-5-5/2103469807375208546

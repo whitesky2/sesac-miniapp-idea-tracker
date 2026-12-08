@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>아이디어 트래커 모션 릴</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Nanum+Pen+Script&family=Noto+Sans+KR:wght@400;500;700;900&family=JetBrains+Mono:wght@500;700&display=block" rel="stylesheet">
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  canvas{position:absolute;inset:0;margin:auto;width:100vw;height:56.25vw;max-height:100vh;max-width:177.78vh;display:block}
+  #hint{position:fixed;left:16px;bottom:12px;color:#888;font:12px/1.4 "JetBrains Mono",monospace}
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<div id="hint">클릭: 재생/정지 · ←/→: 2초 이동</div>
+<script id="main">
+/* =========================================================
+   아이디어 트래커 — 40초 모션 그래픽 릴
+   모든 프레임은 시간 t(초)만으로 결정된다 (렌더러가 프레임 단위로 호출)
+   ========================================================= */
+const W=1920,H=1080,DUR=40,TAU=Math.PI*2;
+const C={ink:'#111111',ink2:'#1A1A20',paper:'#F2F2EF',blue:'#2929FF',blue2:'#5C5CFF',pale:'#DCDCFF',white:'#FFFFFF',red:'#FF3B30',grey:'#8C8C8C',line:'#D8D8D2',soft:'#C5C5C5'};
+const F={disp:'"Black Han Sans","Noto Sans KR",sans-serif',sans:'"Noto Sans KR",sans-serif',pen:'"Nanum Pen Script","Noto Sans KR",cursive',mono:'"JetBrains Mono","Noto Sans KR",monospace'};
+
+const clamp=(x,a=0,b=1)=>x<a?a:x>b?b:x;
+const lerp=(a,b,t)=>a+(b-a)*t;
+const P=(t,a,b)=>clamp((t-a)/(b-a));
+const E={
+  inQ:x=>x*x, outQ:x=>1-(1-x)*(1-x),
+  inC:x=>x*x*x, outC:x=>1-Math.pow(1-x,3), ioC:x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2,
+  outE:x=>x>=1?1:1-Math.pow(2,-10*x), inE:x=>x<=0?0:Math.pow(2,10*x-10),
+  ioE:x=>x<=0?0:x>=1?1:x<.5?Math.pow(2,20*x-10)/2:(2-Math.pow(2,-20*x+10))/2,
+  io5:x=>x<.5?16*x**5:1-Math.pow(-2*x+2,5)/2,
+  outB:x=>{const c1=1.70158,c3=c1+1;return 1+c3*Math.pow(x-1,3)+c1*Math.pow(x-1,2)},
+  outEl:x=>x<=0?0:x>=1?1:Math.pow(2,-10*x)*Math.sin((x*10-.75)*TAU/3)+1,
+  outBo:x=>{const n=7.5625,d=2.75;if(x<1/d)return n*x*x;if(x<2/d)return n*(x-=1.5/d)*x+.75;if(x<2.5/d)return n*(x-=2.25/d)*x+.9375;return n*(x-=2.625/d)*x+.984375;}
+};
+const hash=n=>{const x=Math.sin(n*127.1+311.7)*43758.5453;return x-Math.floor(x)};
+const R=(i,s=0)=>hash(i*13.37+s*7.91+0.123);
+
+/* ---------- 캔버스 ---------- */
+const cv=document.getElementById('c');
+const OUT=cv.getContext('2d');
+const subC=document.createElement('canvas');subC.width=W;subC.height=H;
+const SUB=subC.getContext('2d');
+let X=SUB;
+
+function font(size,w=700,fam=F.sans,style=''){return `${style} ${w} ${size}px ${fam}`.trim()}
+function bg(c){X.fillStyle=c;X.fillRect(0,0,W,H)}
+function rr(x,y,w,h,r){X.beginPath();X.roundRect(x,y,w,h,r)}
+function circleClip(x,y,r){X.beginPath();X.arc(x,y,Math.max(0,r),0,TAU);X.clip()}
+function dotGrid(col,step,r,ox=0,oy=0){X.fillStyle=col;const sx=((ox%step)+step)%step,sy=((oy%step)+step)%step;for(let y=sy;y<H;y+=step)for(let x=sx;x<W;x+=step)X.fillRect(x-r,y-r,r*2,r*2)}
+
+/* 글자 단위 마스크 리빌 */
+function kText(str,x,y,size,o){
+  X.save();
+  X.font=font(size,o.w??700,o.fam??F.sans,o.style??'');
+  X.textAlign='left';X.textBaseline='alphabetic';
+  const ls=(o.ls??-0.02)*size;
+  const ch=[...str];const ws=ch.map(c=>X.measureText(c).width);
+  const total=ws.reduce((a,b)=>a+b,0)+ls*(ch.length-1);
+  let cx=o.align==='left'?x:o.align==='right'?x-total:x-total/2;
+  const stag=o.stag??0.03,dur=o.dur??0.6;
+  if(o.clip!==false){X.beginPath();X.rect(cx-size,y-size*1.15,total+size*2,size*1.5);X.clip()}
+  ch.forEach((c,i)=>{
+    const a=o.t0+i*stag;const p=E.outE(P(o.t,a,a+dur));
+    let q=0;if(o.t1!=null){const b=o.t1+i*(o.ostag??stag*.5);q=E.inC(P(o.t,b,b+(o.odur??0.35)))}
+    if(p>0&&q<1){
+      X.fillStyle=o.colorFn?o.colorFn(i,c):(o.color??C.white);
+      X.fillText(c,cx,y+(1-p)*size*1.2-q*size*1.2);
+    }
+    cx+=ws[i]+ls;
+  });
+  X.restore();return total;
+}
+function fadeText(s,x,y,size,fam,col,a,align='left',w=500,ls=0){
+  if(a<=0)return;X.save();X.globalAlpha*=clamp(a);X.font=font(size,w,fam);X.fillStyle=col;X.textAlign=align;X.textBaseline='alphabetic';
+  if(ls)X.letterSpacing=ls+'px';X.fillText(s,x,y+(1-clamp(a))*12);X.restore();
+}
+
+/* ---------- 손그림 도구 ---------- */
+let BOIL=0;
+function wob(pts,seed,amp=2.2,step=30){
+  const o=[];
+  for(let i=0;i<pts.length-1;i++){
+    const [x1,y1]=pts[i],[x2,y2]=pts[i+1];const L=Math.hypot(x2-x1,y2-y1);const n=Math.max(1,Math.ceil(L/step));
+    for(let j=0;j<n;j++){const u=j/n,s=seed+i*97+j*13+BOIL*7.31;o.push([lerp(x1,x2,u)+(R(s,1)-.5)*amp*2,lerp(y1,y2,u)+(R(s,2)-.5)*amp*2])}
+  }
+  o.push(pts[pts.length-1]);return o;
+}
+function pathLen(p){let L=0;for(let i=1;i<p.length;i++)L+=Math.hypot(p[i][0]-p[i-1][0],p[i][1]-p[i-1][1]);return L}
+function strokePts(p,prog=1){
+  if(prog<=0||p.length<2)return;const L=pathLen(p);
+  X.save();if(prog<1){X.setLineDash([L+1,L+1]);X.lineDashOffset=(L+1)*(1-prog)}
+  X.beginPath();X.moveTo(p[0][0],p[0][1]);for(let i=1;i<p.length;i++)X.lineTo(p[i][0],p[i][1]);X.stroke();X.restore();
+}
+function circlePts(cx,cy,rx,ry,seed,turn=1.1,start=-2,n=44){
+  const o=[];for(let k=0;k<=n;k++){const a=start+k/n*turn*TAU;const j=1+(R(seed+k+BOIL*3.1,5)-.5)*.05;o.push([cx+Math.cos(a)*rx*j,cy+Math.sin(a)*ry*j])}return o;
+}
+function rectPts(x,y,w,h){return [[x+6,y],[x+w,y+2],[x+w-2,y+h],[x,y+h-2],[x+2,y-8]]}
+function pen(col=C.blue,lw=5){X.strokeStyle=col;X.lineWidth=lw;X.lineCap='round';X.lineJoin='round'}
+function sketchBox(x,y,w,h,seed,prog,o={}){
+  if(prog<=0)return;
+  if(o.fill){X.save();X.globalAlpha*=clamp(prog*2);X.fillStyle=o.fill;rr(x,y,w,h,o.r??10);X.fill();X.restore()}
+  pen(o.stroke??C.blue,o.lw??4.5);strokePts(wob(rectPts(x,y,w,h),seed,o.amp??2),prog);
+}
+function spiral(cx,cy,s,seed,prog,col=C.blue){
+  const o=[];const n=70;for(let k=0;k<=n;k++){const u=k/n;const a=u*TAU*2.2+seed;const r=s*(0.25+u*0.75);o.push([cx+Math.cos(a)*r,cy+Math.sin(a)*r*.85])}
+  o.push([cx+s*1.6,cy+s*1.4]);pen(col,4);strokePts(wob(o,seed,1.2,14),prog);
+}
+function arrow(x1,y1,x2,y2,seed,prog,col=C.blue,lw=4.5,bend=0){
+  if(prog<=0)return;
+  const mx=(x1+x2)/2+bend*(y2-y1)*0, my=(y1+y2)/2-bend;
+  const pts=[];for(let k=0;k<=16;k++){const u=k/16;pts.push([(1-u)*(1-u)*x1+2*(1-u)*u*mx+u*u*x2,(1-u)*(1-u)*y1+2*(1-u)*u*my+u*u*y2])}
+  pen(col,lw);strokePts(wob(pts,seed,1.4,20),clamp(prog/0.85));
+  const hp=P(prog,0.82,1);if(hp>0){const a=Math.atan2(y2-pts[14][1],x2-pts[14][0]);const L=22*hp;
+    X.beginPath();X.moveTo(x2-Math.cos(a-0.5)*L,y2-Math.sin(a-0.5)*L);X.lineTo(x2,y2);X.lineTo(x2-Math.cos(a+0.5)*L,y2-Math.sin(a+0.5)*L);X.stroke()}
+}
+function check(x,y,s,prog,col=C.blue,lw=7){pen(col,lw);strokePts(wob([[x-s*.5,y],[x-s*.12,y+s*.4],[x+s*.6,y-s*.55]],x+y,1,12),prog)}
+function tag(x,y,text,p,bgc=C.blue,fg=C.white,size=50,rot=-0.03){
+  if(p<=0)return;X.save();X.font=font(size,400,F.pen);const tw=X.measureText(text).width;
+  X.translate(x+tw/2+24,y);X.rotate(rot);const s=E.outB(clamp(p));X.scale(s,s);
+  X.fillStyle=bgc;X.beginPath();X.moveTo(-tw/2-28,-size*.62);X.lineTo(tw/2+30,-size*.7);X.lineTo(tw/2+24,size*.55);X.lineTo(-tw/2-22,size*.6);X.closePath();X.fill();
+  X.fillStyle=fg;X.textAlign='center';X.textBaseline='middle';X.fillText(text,0,2);X.restore();
+}
+function drop(x,y,r,col,sx=1,sy=1){X.save();X.translate(x,y);X.scale(sx,sy);X.beginPath();X.moveTo(0,-2.3*r);X.bezierCurveTo(.4*r,-1.5*r,r,-.8*r,r,0);X.arc(0,0,r,0,Math.PI,false);X.bezierCurveTo(-r,-.8*r,-.4*r,-1.5*r,0,-2.3*r);X.closePath();X.fillStyle=col;X.fill();X.restore()}
+function ripples(t,t0,x,y,col,maxR=1000,n=3,lw=7){X.save();X.strokeStyle=col;for(let k=0;k<n;k++){const tt=t-t0-k*.13;if(tt<=0||tt>1.7)continue;const p=tt/1.7;X.globalAlpha=Math.pow(1-p,1.5);X.lineWidth=lw*(1-p)+1;X.beginPath();X.arc(x,y,E.outC(p)*maxR*(1-k*.18),0,TAU);X.stroke()}X.restore()}
+function splash(t,t0,x,y,col,n=28,seed=1){const tt=t-t0;if(tt<0||tt>1.3)return;X.fillStyle=col;for(let i=0;i<n;i++){const a=-Math.PI/2+(R(i,seed)-.5)*2.8;const sp=450+R(i,seed+1)*900;const px=x+Math.cos(a)*sp*tt,py=y+Math.sin(a)*sp*tt+1700*tt*tt;const r=(3+R(i,seed+2)*9)*(1-tt/1.3);if(r<=0)continue;X.beginPath();X.arc(px,py,r,0,TAU);X.fill()}}
+function neoCard(x,y,w,h,shadow=C.blue,fill=C.white,border=C.ink,r=16,off=8){X.fillStyle=shadow;rr(x+off,y+off,w,h,r);X.fill();X.fillStyle=fill;rr(x,y,w,h,r);X.fill();X.strokeStyle=border;X.lineWidth=3;rr(x,y,w,h,r);X.stroke()}
+function bars(x,y,widths,h=12,gap=20,col='#E4E4E0'){X.fillStyle=col;widths.forEach((w,i)=>{rr(x,y+i*gap,w,h,h/2);X.fill()})}
+function mixHex(a,b,t){const pa=parseInt(a.slice(1),16),pb=parseInt(b.slice(1),16);const r=Math.round(lerp(pa>>16,pb>>16,t)),g=Math.round(lerp((pa>>8)&255,(pb>>8)&255,t)),bb=Math.round(lerp(pa&255,pb&255,t));return `rgb(${r},${g},${bb})`}
+
+/* =========================================================
+   장면 0 — 인트로 (0 – 4.3)
+   ========================================================= */
+function sIntro(t){
+  bg(C.ink);dotGrid('rgba(255,255,255,0.05)',48,1.2);
+  const g=X.createRadialGradient(960,540,0,960,540,900);g.addColorStop(0,`rgba(41,41,255,${0.28*P(t,1.9,2.6)})`);g.addColorStop(1,'rgba(41,41,255,0)');X.fillStyle=g;X.fillRect(0,0,W,H);
+  // 요건.md 문서 카드 → 증류
+  const cin=E.outB(P(t,0.05,0.6)), sq=E.inE(P(t,1.2,1.62));
+  if(sq<1&&cin>0){
+    X.save();X.translate(960,520);X.rotate(sq*0.6);X.scale(cin*(1-sq*0.96),cin*(1-sq*0.9));
+    neoCard(-220,-270,440,540,C.blue,C.white,C.ink,18,12);
+    X.font=font(22,700,F.mono);X.fillStyle=C.blue;X.fillText('요건.md',-185,-215);
+    X.fillStyle=C.ink;X.font=font(34,900,F.sans);X.fillText('# 요구사항',-185,-155);
+    ['## 문제','## 해결','## 구현','## 검증','## 시연'].forEach((s,i)=>{X.font=font(24,700,F.mono);X.fillStyle=C.ink;X.fillText(s,-185,-90+i*78);bars(-185,-72+i*78,[300-R(i,3)*90,220-R(i,4)*80],9,18)});
+    // 스캔 라인
+    const sc=P(t,0.45,1.2);if(sc>0&&sc<1){const y=lerp(-260,260,E.ioC(sc));const gg=X.createLinearGradient(0,y-60,0,y);gg.addColorStop(0,'rgba(41,41,255,0)');gg.addColorStop(1,'rgba(41,41,255,.35)');X.fillStyle=gg;X.fillRect(-220,y-60,440,60);X.fillStyle=C.blue;X.fillRect(-220,y-2,440,4)}
+    X.restore();
+  }
+  // 파란 방울
+  if(t>1.5&&t<2.0){const p=P(t,1.5,1.62),f=E.inQ(P(t,1.62,1.98));X.save();X.shadowColor=C.blue;X.shadowBlur=50;drop(960,lerp(520,560,f),30*E.outB(p),C.blue2,1-.2*f,1+.3*f);X.restore()}
+  ripples(t,1.98,960,560,C.blue2,1150,4,8);splash(t,1.98,960,560,C.blue2,30,3);
+  // 타이틀
+  const ex=3.75;
+  kText('이미 나온',960,410,170,{t,t0:2.05,t1:ex,fam:F.disp,w:400,color:C.white,stag:.05,ls:-.01});
+  kText('앱이',960,600,170,{t,t0:2.18,t1:ex+.05,fam:F.disp,w:400,colorFn:i=>i===0?C.blue2:C.white,stag:.05,ls:-.01});
+  kText('있을까?',960,790,170,{t,t0:2.3,t1:ex+.1,fam:F.disp,w:400,color:C.white,stag:.05,ls:-.01});
+  // '앱' 주위 손그림 동그라미
+  const cp=E.outC(P(t,2.6,3.1))*(1-P(t,3.7,3.9));
+  if(cp>0){X.save();X.globalAlpha=1-P(t,3.7,3.9);pen(C.blue2,6);strokePts(circlePts(880,545,115,100,7,1.15,-2.4),E.outC(P(t,2.6,3.1)));X.restore()}
+  fadeText('IDEA TRACKER · 40s MOTION REEL',960,920,20,F.mono,'rgba(242,242,239,.55)',P(t,2.9,3.2)*(1-P(t,3.6,3.8)),'center',500,4);
+}
+
+/* =========================================================
+   장면 1 — 문제 (3.8 – 10.9) · 화이트보드
+   ========================================================= */
+const PX=540,PY=640; // 인물 기준점(골반)
+function person(t,p,worry){
+  const x=PX,y=PY;pen(C.blue,5);
+  const sp=k=>clamp(p*7-k); // 부위별 순차 진행
+  // 다리
+  strokePts(wob([[x-46,y+60],[x-52,y+250],[x-90,y+258]],11),sp(0));
+  strokePts(wob([[x+46,y+60],[x+56,y+250],[x+96,y+256]],12),sp(0));
+  // 몸통 + 줄무늬
+  const torso=[[x-88,y-190],[x+88,y-190],[x+112,y+64],[x-112,y+64],[x-88,y-190]];
+  if(sp(1)>0){
+    X.save();X.fillStyle=C.white;X.globalAlpha*=clamp(sp(1)*2);X.beginPath();torso.forEach(([a,b],i)=>i?X.lineTo(a,b):X.moveTo(a,b));X.fill();X.restore();
+    strokePts(wob(torso,13),sp(1));
+    if(sp(2)>0){X.save();X.beginPath();torso.forEach(([a,b],i)=>i?X.lineTo(a,b):X.moveTo(a,b));X.clip();pen(C.blue,9);
+      for(let k=0;k<6;k++){const yy=y-160+k*40;strokePts(wob([[x-130,yy],[x+130,yy+4]],20+k,2.5),clamp(sp(2)*1.4-k*0.08))}X.restore()}
+  }
+  // 팔: 아이디어(손가락 위) → 걱정(머리 긁기)
+  const w=worry;
+  const ra=[[x+86,y-180],[lerp(x+170,x+150,w),lerp(y-300,y-250,w)],[lerp(x+176,x+70,w),lerp(y-410,y-320,w)]];
+  const la=[[x-86,y-180],[lerp(x-150,x-170,w),lerp(y-60,y-110,w)],[lerp(x-118,x-200,w),lerp(y+30,y-10,w)]];
+  pen(C.blue,5);strokePts(wob(ra,14),sp(3));strokePts(wob(la,15),sp(3));
+  // 머리
+  strokePts(circlePts(x,y-262,52,56,16,1.05),sp(4));
+  if(sp(5)>0){X.save();X.beginPath();X.arc(x,y-262,52,Math.PI*1.05,Math.PI*1.95);X.lineTo(x,y-262);X.clip();pen(C.blue,7);for(let k=0;k<7;k++)strokePts(wob([[x-60,y-330+k*9],[x+60,y-320+k*9]],30+k,2),clamp(sp(5)*1.5-k*.07));X.restore()}
+  // 얼굴
+  if(sp(6)>0){X.fillStyle=C.blue;X.beginPath();X.arc(x-17,y-258,4.5,0,TAU);X.arc(x+17,y-258,4.5,0,TAU);X.fill();
+    pen(C.blue,4);if(w<.5)strokePts(wob([[x-14,y-236],[x,y-230],[x+14,y-236]],40,.6),sp(6));else{X.beginPath();X.ellipse(x,y-232,7,9,0,0,TAU);X.stroke()}}
+}
+function bulb(x,y,p,t){
+  if(p<=0)return;X.save();X.translate(x,y);const s=E.outB(clamp(p));X.scale(s,s);
+  X.fillStyle='rgba(41,41,255,.14)';X.beginPath();X.arc(0,0,60+Math.sin(t*8)*4,0,TAU);X.fill();
+  pen(C.blue,5);strokePts(circlePts(0,0,40,44,50,1.02,0.9),1);strokePts(wob([[-18,40],[-16,62],[16,62],[18,40]],51),1);strokePts(wob([[-12,74],[12,74]],52),1);
+  for(let k=0;k<7;k++){const a=-Math.PI/2+(k-3)*0.42;strokePts(wob([[Math.cos(a)*64,Math.sin(a)*64],[Math.cos(a)*(84+(k%2)*10),Math.sin(a)*(84+(k%2)*10)]],60+k,1),clamp(p*2-.6))}
+  X.restore();
+}
+const WINS=[
+  [120,300,-.08,'가계부 앱'],[660,240,.06,'영수증 인식'],[200,700,.05,'지출 분류 앱'],[640,560,-.06,'예산 알림'],
+  [90,480,.1,'자동 가계부'],[700,760,.04,'가계부 비교'],[330,170,.03,'영수증 스캔'],[520,860,-.1,'지출 관리 앱'],
+  [40,850,-.04,'예산 초과 알림'],[740,410,-.09,'카드 내역 분류'],[400,520,.12,'가계부 추천'],[250,930,.07,'소비 분석 앱']];
+function sketchWindow(x,y,rot,label,p,seed){
+  if(p<=0)return;X.save();X.translate(x+130,y+80);X.rotate(rot*(2-E.outB(p)));const s=E.outB(p);X.scale(s,s);
+  const w=260,h=160;X.fillStyle=C.white;rr(-w/2,-h/2,w,h,8);X.fill();
+  sketchBox(-w/2,-h/2,w,h,seed,1,{lw:3.5});pen(C.blue,3);strokePts(wob([[-w/2,-h/2+30],[w/2,-h/2+30]],seed+1,1),1);
+  X.fillStyle=C.blue;for(let k=0;k<3;k++){X.beginPath();X.arc(-w/2+16+k*14,-h/2+15,4,0,TAU);X.fill()}
+  pen(C.blue,3);strokePts(wob(rectPts(-w/2+16,-h/2+44,w-32,40),seed+2,1.2),1);
+  X.font=font(34,400,F.pen);X.fillStyle=C.ink;X.textBaseline='middle';X.fillText(label,-w/2+30,-h/2+65);
+  X.beginPath();X.arc(w/2-36,-h/2+63,9,0,TAU);X.stroke();strokePts([[w/2-29,-h/2+70],[w/2-22,-h/2+77]],1);
+  bars(-w/2+16,-h/2+102,[180-R(seed,1)*60,140-R(seed,2)*50],8,18,'#E2E2EC');
+  X.restore();
+}
+function sProblem(t){
+  X.save();
+  const r=E.ioC(P(t,3.8,4.35))*1300;if(r<1300)circleClip(880,545,r);
+  bg(C.paper);dotGrid('rgba(17,17,17,0.06)',36,1.3);
+  BOIL=Math.floor(t*8);
+  // 장식 낙서
+  spiral(1790,980,34,2,E.outC(P(t,4.5,5.2)));spiral(1730,170,22,5,E.outC(P(t,4.7,5.3)));
+  tag(140,150,'01  문제',P(t,4.2,4.6));
+  // 창 더미 (뒤쪽)
+  const fall=E.inQ(P(t,10.0,10.6));
+  const winP=i=>P(t,6.75+i*.2,7.15+i*.2);
+  X.save();X.translate(0,fall*1100);
+  WINS.forEach((w,i)=>{if(i%2===0)sketchWindow(w[0],w[1],w[2],w[3],winP(i),100+i*10)});
+  // 인물
+  const worry=E.ioC(P(t,7.0,7.4));
+  person(t,P(t,4.25,5.4),worry);
+  bulb(PX-120,PY-470,P(t,5.2,5.6)*(1-E.inC(P(t,6.95,7.2))),t);
+  if(t>7.1){spiral(PX-10,PY-400,30,9,E.outC(P(t,7.1,7.5)));spiral(PX+60,PY-430,18,11,E.outC(P(t,7.25,7.6)))}
+  // 땀방울
+  for(let k=0;k<2;k++){const a=P(t,7.4+k*.15,7.6+k*.15);if(a>0){X.save();X.globalAlpha*=a;drop(PX-80-k*28,PY-300+Math.sin(t*6+k)*6+k*20,9,C.blue);X.restore()}}
+  WINS.forEach((w,i)=>{if(i%2===1)sketchWindow(w[0],w[1],w[2],w[3],winP(i),100+i*10)});
+  // 검색 창 카운터
+  const n=WINS.filter((w,i)=>winP(i)>.3).length;
+  X.restore();
+  if(n>0)tag(1080,880,`열어 본 검색 창 × ${n}`,P(t,6.8,7.1)*(1-P(t,10.0,10.3)),C.ink,C.white,46,0.02);
+  // 오른쪽 문구
+  fadeText('PROBLEM',1080,300,20,F.mono,C.blue,P(t,5.2,5.5)*(1-P(t,10.2,10.4)),'left',700,5);
+  kText('내 아이디어,',1080,440,120,{t,t0:5.3,t1:7.55,fam:F.pen,w:400,color:C.ink,align:'left',stag:.04});
+  kText('이미 누가 만들었을까?',1080,580,110,{t,t0:5.6,t1:7.6,fam:F.pen,w:400,colorFn:i=>i<2?C.blue:C.ink,align:'left',stag:.035});
+  const ul=E.outC(P(t,6.2,6.6))*(1-P(t,7.5,7.7));if(ul>0){pen(C.blue,6);strokePts(wob([[1082,600],[1180,604],[1172,612]],77,1.5,20),ul)}
+  kText('하나하나 찾아보기엔',1080,470,100,{t,t0:7.75,t1:10.15,fam:F.pen,w:400,color:C.ink,align:'left',stag:.03});
+  kText('너무 번거롭다.',1080,640,170,{t,t0:8.0,t1:10.2,fam:F.pen,w:400,colorFn:i=>i>=3&&i<7?C.blue:C.ink,align:'left',stag:.05});
+  const zz=E.outC(P(t,8.6,9.0))*(1-P(t,10.1,10.3));if(zz>0){pen(C.blue,6);const pts=[];for(let k=0;k<=14;k++)pts.push([1320+k*28,670+(k%2?14:-6)]);strokePts(wob(pts,88,1.5,14),zz)}
+  fadeText('대상 — 아이디어를 기획 중인 기획자 · 예비 창업자',1080,760,28,F.sans,'#555',P(t,8.9,9.3)*(1-P(t,10.1,10.3)),'left',500);
+  X.restore();
+}
+
+/* =========================================================
+   장면 2 — 해결 (10.4 – 18.3) · 앱 브랜드(다크)
+   ========================================================= */
+const L1='영수증 사진을 올리면 지출을 자동 분류하고,',L2='예산을 넘기기 전에 알려주는 가계부 앱';
+const KW=[{line:1,sub:'영수증',label:'영수증 인식'},{line:1,sub:'자동 분류',label:'지출 자동 분류'},{line:2,sub:'예산',label:'예산 알림'}];
+const CARD={x:140,y:470,w:880,h:250},SB={x:1120,y:330,w:660,h:76};
+const SIM=[92,86,71];
+function sSolve(t){
+  X.save();
+  // 진입: 아래에서 올라오는 사선 면
+  const e0=E.io5(P(t,10.4,10.95)),e1=E.io5(P(t,10.46,11.0));
+  const top0=lerp(H+260,-260,e0),top1=lerp(H+260,-260,e1);
+  X.fillStyle=C.blue;X.beginPath();X.moveTo(0,top0+200);X.lineTo(W,top0);X.lineTo(W,H);X.lineTo(0,H);X.closePath();X.fill();
+  X.beginPath();X.moveTo(0,top1+200);X.lineTo(W,top1);X.lineTo(W,H);X.lineTo(0,H);X.closePath();X.clip();
+  bg(C.ink);dotGrid('rgba(255,255,255,0.045)',48,1.2);
+  // 퇴장: 중앙으로 수축
+  const ex=E.inE(P(t,17.55,18.1));if(ex>0){X.translate(960,560);X.scale(1-ex*.97,1-ex*.97);X.translate(-960,-560)}
+  tag(140,150,'02  해결',P(t,10.9,11.3));
+  // ---- 왼쪽 제목 A/B
+  fadeText('핵심 기능 1',140,240,24,F.mono,C.blue2,P(t,11.0,11.3)*(1-P(t,14.0,14.2)),'left',700,2);
+  kText('키워드를 뽑아',140,322,74,{t,t0:11.05,t1:14.0,w:900,color:C.white,align:'left',stag:.03});
+  kText('대신 검색해요',140,412,74,{t,t0:11.2,t1:14.05,w:900,colorFn:i=>i<2?C.blue2:C.white,align:'left',stag:.03});
+  fadeText('핵심 기능 2',140,240,24,F.mono,C.blue2,P(t,14.3,14.6),'left',700,2);
+  kText('가장 비슷한 앱 2~3개를',140,322,74,{t,t0:14.3,w:900,color:C.white,align:'left',stag:.025});
+  kText('골라 비교해요',140,412,74,{t,t0:14.45,w:900,colorFn:i=>i<2?C.blue2:C.white,align:'left',stag:.03});
+  // ---- 단계 A: 아이디어 카드 → 키워드 → 검색
+  const aOut=E.inC(P(t,14.0,14.4));
+  if(aOut<1){
+    X.save();X.globalAlpha*=1-aOut;X.translate(-aOut*200,0);
+    const cin=E.outB(P(t,10.95,11.4));
+    X.save();X.translate(CARD.x+CARD.w/2,CARD.y+CARD.h/2);X.scale(cin,cin);X.translate(-(CARD.x+CARD.w/2),-(CARD.y+CARD.h/2));
+    neoCard(CARD.x,CARD.y,CARD.w,CARD.h);
+    X.font=font(18,700,F.mono);X.fillStyle=C.grey;X.fillText('내 아이디어',CARD.x+40,CARD.y+50);
+    X.font=font(34,500,F.sans);
+    const lx=CARD.x+40,ly1=CARD.y+122,ly2=CARD.y+186;
+    // 키워드 하이라이트
+    KW.forEach((k,i)=>{const line=k.line===1?L1:L2;const idx=line.indexOf(k.sub);const x0=lx+X.measureText(line.slice(0,idx)).width;const w=X.measureText(k.sub).width;
+      const hp=E.outE(P(t,12.25+i*.12,12.55+i*.12));if(hp>0){X.fillStyle='rgba(41,41,255,.18)';rr(x0-6,(k.line===1?ly1:ly2)-36,(w+12)*hp,48,8);X.fill();X.fillStyle=C.blue;X.fillRect(x0-6,(k.line===1?ly1:ly2)+8,(w+12)*hp,4)}
+      k._x=x0+w/2;k._y=(k.line===1?ly1:ly2)-12;});
+    const total=L1.length+L2.length;const n=Math.floor(E.outQ(P(t,11.3,12.2))*total);
+    X.fillStyle=C.ink;X.fillText(L1.slice(0,Math.min(n,L1.length)),lx,ly1);X.fillText(L2.slice(0,Math.max(0,n-L1.length)),lx,ly2);
+    if(t>11.3&&t<12.5&&Math.floor(t*4)%2===0){const lastL=n<=L1.length?L1.slice(0,n):L2.slice(0,n-L1.length);const cx=lx+X.measureText(lastL).width+4;X.fillStyle=C.blue;X.fillRect(cx,(n<=L1.length?ly1:ly2)-34,3,42)}
+    X.restore();
+    // 검색창
+    const sbp=E.outB(P(t,12.4,12.8));
+    if(sbp>0){X.save();X.translate(SB.x+SB.w/2,SB.y+SB.h/2);X.scale(sbp,sbp);X.translate(-(SB.x+SB.w/2),-(SB.y+SB.h/2));
+      X.fillStyle=C.white;rr(SB.x,SB.y,SB.w,SB.h,38);X.fill();X.strokeStyle=C.blue;X.lineWidth=3;rr(SB.x,SB.y,SB.w,SB.h,38);X.stroke();
+      X.strokeStyle=C.ink;X.lineWidth=4;X.beginPath();X.arc(SB.x+46,SB.y+36,13,0,TAU);X.stroke();X.beginPath();X.moveTo(SB.x+56,SB.y+46);X.lineTo(SB.x+66,SB.y+56);X.stroke();
+      X.font=font(26,500,F.sans);X.fillStyle='#666';X.fillText(t<13.3?'한국 앱스토어 검색 중…':'한국 앱스토어 · 키워드별 검색',SB.x+86,SB.y+47);
+      if(t>12.9&&t<13.35){X.save();X.translate(SB.x+SB.w-44,SB.y+38);X.rotate(t*10);X.strokeStyle=C.blue;X.lineWidth=4;X.beginPath();X.arc(0,0,13,0,4.5);X.stroke();X.restore()}
+      X.restore()}
+    // 키워드 칩 비행
+    X.font=font(24,700,F.sans);let cx=SB.x;
+    KW.forEach((k,i)=>{const w=X.measureText(k.label).width+36;const tx=cx,ty=SB.y+100;cx+=w+12;
+      const fp=E.ioC(P(t,12.6+i*.13,13.15+i*.13));if(fp<=0||k._x==null)return;
+      const x=lerp(k._x-w/2,tx,fp),y=lerp(k._y-22,ty,fp)-Math.sin(fp*Math.PI)*170;const s=1+Math.sin(fp*Math.PI)*.25;
+      X.save();X.translate(x+w/2,y+22);X.scale(s,s);X.fillStyle=C.blue;rr(-w/2,-22,w,44,22);X.fill();X.fillStyle=C.white;X.textAlign='center';X.textBaseline='middle';X.fillText(k.label,0,1);X.restore();});
+    // 결과 목록
+    for(let i=0;i<5;i++){const p=E.outE(P(t,13.35+i*.08,13.85+i*.08));if(p<=0)continue;const y=SB.y+170+i*78;const x=SB.x+(1-p)*260;
+      X.save();X.globalAlpha*=p;X.fillStyle='#1F1F26';rr(x,y,SB.w,64,14);X.fill();X.fillStyle=[C.blue,C.blue2,'#3A3A46',C.pale,C.blue][i];rr(x+12,y+10,44,44,12);X.fill();
+      bars(x+72,y+16,[220-R(i,8)*80,320-R(i,9)*90],10,20,'#3A3A46');X.restore()}
+    X.restore();
+  }
+  // ---- 단계 B: 상위 3개 카드 → 비교 상세
+  const cw=520,ch=330,cy=470;
+  for(let i=0;i<3;i++){
+    const ip0=P(t,14.35+i*.1,14.85+i*.1);if(ip0<=0)continue;const inP=E.outB(ip0);
+    const outP=i>0?E.inC(P(t,15.95+i*.05,16.3+i*.05)):0;if(outP>=1)continue;
+    const x=140+i*560,y=cy+(1-inP)*400+outP*700;
+    X.save();X.globalAlpha*=1-outP;X.translate(x+cw/2,y+ch/2);X.rotate((1-inP)*.15*(i-1)+outP*.3);X.translate(-(x+cw/2),-(y+ch/2));
+    neoCard(x,y,cw,ch);
+    X.fillStyle=i===0?C.blue:C.ink;X.beginPath();X.arc(x+44,y+46,22,0,TAU);X.fill();X.fillStyle=C.white;X.font=font(24,900,F.sans);X.textAlign='center';X.textBaseline='middle';X.fillText(String(i+1),x+44,y+47);X.textAlign='left';X.textBaseline='alphabetic';
+    X.fillStyle=[C.blue,C.blue2,C.pale][i];rr(x+84,y+22,52,52,14);X.fill();bars(x+152,y+30,[200,130],12,22);
+    X.font=font(20,700,F.mono);X.fillStyle=C.grey;X.fillText('유사도',x+30,y+160);
+    const cnt=Math.round(SIM[i]*P(t,14.75+i*.1,15.35+i*.1));
+    X.font=font(96,900,F.sans);X.fillStyle=C.blue;X.fillText(String(cnt).padStart(2,'0')+'%',x+26,y+252);
+    X.fillStyle='#E7E7E7';rr(x+30,y+282,cw-60,10,5);X.fill();X.fillStyle=C.blue;rr(x+30,y+282,(cw-60)*cnt/100,10,5);X.fill();
+    X.restore();
+  }
+  // 비교 상세 패널
+  const dp=E.outB(P(t,16.2,16.65));
+  if(dp>0){const x=700,y=cy,w=1080,h=ch;X.save();X.translate(x,y+h/2);X.scale(dp,1);X.translate(-x,-(y+h/2));neoCard(x,y,w,h);
+    ['주요 기능','공통점','차이점'].forEach((s,j)=>{const cx=x+40+j*345;const p=P(t,16.45+j*.18,16.8+j*.18);if(p<=0)return;X.save();X.globalAlpha*=p;
+      X.font=font(30,900,F.sans);X.fillStyle=C.ink;X.fillText(s,cx,y+70-(1-E.outE(p))*20);X.fillStyle=C.blue;X.fillRect(cx,y+88,60*E.outE(p),5);
+      for(let r=0;r<3;r++){const q=E.outB(P(t,16.6+j*.18+r*.1,16.9+j*.18+r*.1));if(q<=0)continue;const yy=y+140+r*60;X.save();X.translate(cx+16,yy);X.scale(q,q);X.fillStyle=j===2?C.ink:C.blue;X.beginPath();X.arc(0,0,14,0,TAU);X.fill();X.restore();
+        check(cx+16,yy,14,q,C.white,3.5);bars(cx+46,yy-6,[220-R(r+j*3,12)*90],12,0,'#E4E4E0')}
+      X.restore()});
+    X.restore()}
+  fadeText('※ 예시 화면',1780,1000,20,F.sans,'#777',P(t,14.6,15)*(1-P(t,17.4,17.6)),'right',500);
+  X.restore();
+}
+
+/* =========================================================
+   장면 3 — 구현 (17.9 – 26.3) · 화이트보드 흐름도
+   ========================================================= */
+const NODES=[
+  {x:260,l:['사용자'],k:'user'},
+  {x:600,l:['화면 · 흐름 제어'],f:'app.py'},
+  {x:940,l:['빈 입력?'],k:'dia'},
+  {x:1280,l:['AI','키워드 1~3개 추출'],ai:1,f:'feature_1'},
+  {x:1620,l:['한국 앱스토어','키워드별 검색'],f:'country=kr'},
+  {x:1960,l:['합치기','중복 제거'],f:'trackId · URL'},
+  {x:2300,l:['AI','유사도 0~100점'],ai:1,f:'rank_app_results'},
+  {x:2640,l:['결과 카드'],f:'점수순 정렬'},
+  {x:2980,l:['AI','기능·공통점·차이점'],ai:1,f:'feature_2'},
+  {x:3320,l:['상세 화면'],f:'세션 캐시'}];
+const NY=560,NW=270,NH=150,CAM_END=3500-1920+80;
+const camX=t=>CAM_END*E.ioC(P(t,18.7,24.0));
+const REVEAL=NODES.map((n,i)=>{let tt=18.45;for(;tt<24.2;tt+=0.01){if(camX(tt)+1560>n.x)break}return Math.max(tt,18.45+i*0.28)});
+function node(n,i,t){
+  const p=P(t,REVEAL[i],REVEAL[i]+.45);if(p<=0)return;const x=n.x,y=NY;
+  if(n.k==='user'){pen(C.blue,5);strokePts(circlePts(x,y-40,26,28,i*9,1.05),p);strokePts(wob([[x-46,y+40],[x-30,y-6],[x+30,y-6],[x+46,y+40]],i*9+2),clamp(p*1.3-.2));
+    if(p>.6){X.font=font(46,400,F.pen);X.fillStyle=C.ink;X.textAlign='center';X.fillText('사용자',x,y+100);X.textAlign='left'}return}
+  if(n.k==='dia'){const s=95;pen(C.blue,5);X.save();X.globalAlpha*=clamp(p*2);X.fillStyle=C.white;X.beginPath();X.moveTo(x,y-s);X.lineTo(x+s*1.25,y);X.lineTo(x,y+s);X.lineTo(x-s*1.25,y);X.closePath();X.fill();X.restore();
+    strokePts(wob([[x,y-s],[x+s*1.25,y],[x,y+s],[x-s*1.25,y],[x,y-s-4]],i*9),p);
+    X.font=font(48,400,F.pen);X.fillStyle=C.ink;X.textAlign='center';X.globalAlpha*=clamp(p*2-1);X.fillText('빈 입력?',x,y+14);X.globalAlpha=1;X.textAlign='left';return}
+  const bx=x-NW/2,by=y-NH/2;
+  X.save();const s=E.outB(clamp(p*1.2));X.translate(x,y);X.scale(s,s);X.translate(-x,-y);
+  sketchBox(bx,by,NW,NH,i*31,clamp(p*1.4),{fill:n.ai?C.blue:C.white,lw:5,stroke:n.ai?C.ink:C.blue});
+  X.textAlign='center';X.fillStyle=n.ai?C.white:C.ink;
+  if(n.l.length===1){X.font=font(50,400,F.pen);X.fillText(n.l[0],x,y+14)}
+  else{X.font=n.ai?font(30,900,F.sans):font(46,400,F.pen);X.fillText(n.l[0],x,y-12);X.font=font(42,400,F.pen);X.fillText(n.l[1],x,y+40)}
+  if(n.f){X.font=font(20,500,F.mono);X.fillStyle=C.blue;X.fillText(n.f,x,by+NH+40)}
+  X.textAlign='left';X.restore();
+}
+function flowWorld(t){
+  // 연결선
+  for(let i=0;i<NODES.length-1;i++){
+    const a=NODES[i],b=NODES[i+1];const p=P(t,REVEAL[i+1]-.15,REVEAL[i+1]+.25);
+    const x1=a.x+(a.k==='dia'?120:a.k==='user'?60:NW/2)+8,x2=b.x-(b.k==='dia'?120:NW/2)-12;
+    arrow(x1,NY,x2,NY,200+i,p,C.blue,4.5,i%2?10:-10);
+  }
+  // 분기: 빈 입력 → 안내
+  const dp=P(t,REVEAL[2]+.35,REVEAL[2]+.8);
+  arrow(940,NY+100,940,NY+215,300,dp);
+  if(dp>.5){X.save();X.globalAlpha*=clamp(dp*2-1);X.font=font(40,400,F.pen);X.fillStyle=C.blue;X.fillText('예',958,NY+170);sketchBox(940-140,NY+225,280,80,301,1,{fill:C.white,lw:4});X.fillStyle=C.ink;X.textAlign='center';X.font=font(42,400,F.pen);X.fillText('입력 안내 · 호출 없음',940,NY+278);X.textAlign='left';X.restore()}
+  if(P(t,REVEAL[3]-.1,REVEAL[3]+.2)>0){X.font=font(36,400,F.pen);X.fillStyle=C.blue;X.globalAlpha=P(t,REVEAL[3]-.1,REVEAL[3]+.2);X.fillText('아니요',1040,NY-24);X.globalAlpha=1}
+  // 오류 기록 메모
+  const lp=P(t,REVEAL[6]+.3,REVEAL[6]+.7);if(lp>0){arrow(2300,NY+120,2300,NY+215,302,lp);if(lp>.6){X.save();X.globalAlpha*=clamp(lp*2-1);X.font=font(38,400,F.pen);X.fillStyle=C.ink;X.textAlign='center';X.fillText('파싱 실패 → log.txt 기록',2300,NY+262);X.textAlign='left';X.restore()}}
+  // 비교 클릭 라벨
+  const cp=P(t,REVEAL[8],REVEAL[8]+.3);if(cp>0){X.font=font(36,400,F.pen);X.fillStyle=C.blue;X.globalAlpha=cp;X.textAlign='center';X.fillText('비교 클릭',2810,NY-30);X.textAlign='left';X.globalAlpha=1}
+  NODES.forEach((n,i)=>node(n,i,t));
+  // 데이터 패킷
+  const pk=P(t,18.6,24.3);if(pk>0&&pk<1){const wx=clamp(camX(t)+760,260,3320);X.save();X.shadowColor=C.blue;X.shadowBlur=30;X.fillStyle=C.blue;X.beginPath();X.arc(wx,NY-NH/2-38+Math.sin(t*9)*6,12,0,TAU);X.fill();X.restore()}
+}
+function sBuild(t){
+  X.save();
+  const r=E.ioC(P(t,17.9,18.45))*1300;if(r<1300)circleClip(960,560,r);
+  bg(C.paper);BOIL=Math.floor(t*8);
+  // 카메라
+  const e=E.ioC(P(t,24.05,24.85));const s=lerp(1,.5,e);const tx=lerp(-camX(t),960-1790*.5,e),ty=lerp(0,360-NY*.5,e);
+  dotGrid('rgba(17,17,17,0.06)',36*s,1.3,tx,ty);
+  X.save();X.translate(tx,ty);X.scale(s,s);flowWorld(t);X.restore();
+  // 고정 UI
+  tag(140,150,'03  구현',P(t,18.35,18.75));
+  kText('아이디어가 결과가 되기까지',1780,175,72,{t,t0:18.5,t1:25.0,fam:F.pen,w:400,color:C.ink,align:'right',stag:.03});
+  spiral(1830,990,28,4,E.outC(P(t,18.8,19.4)));
+  // 코드 카드 (개요 화면)
+  const kp=E.outB(P(t,24.9,25.3));
+  if(kp>0){const x=360,y=640,w=1200,h=300;X.save();X.translate(x+w/2,y+h/2);X.scale(kp,kp);X.translate(-(x+w/2),-(y+h/2));neoCard(x,y,w,h,C.blue,C.ink,C.ink,18,10);
+    X.fillStyle='#FF5F57';X.beginPath();X.arc(x+34,y+32,8,0,TAU);X.fill();X.fillStyle='#FEBC2E';X.beginPath();X.arc(x+58,y+32,8,0,TAU);X.fill();X.fillStyle='#28C840';X.beginPath();X.arc(x+82,y+32,8,0,TAU);X.fill();
+    X.font=font(18,500,F.mono);X.fillStyle='#777';X.fillText('app.py — feature_1',x+110,y+38);
+    const L=[['def ',C.blue2],['feature_1','#FFFFFF'],['(text):','#BBBBBB']];
+    const lines=[
+      [['# 아이디어인지 판별하고 검색 키워드 1~3개를 뽑는다','#6E6E80']],
+      [['result = ','#DDDDDD'],['chat','#7DD3FC'],['(messages, temperature=TEMPERATURE)','#DDDDDD']],
+      [['→ ','#5C5CFF'],['{"is_app_idea": ','#DDDDDD'],['true','#FF9F5A'],[', "keywords": [','#DDDDDD'],['"영수증 인식"','#A6E3A1'],[', ','#DDDDDD'],['"예산 알림"','#A6E3A1'],[']}','#DDDDDD']]];
+    const all=[L,...lines];const tot=all.reduce((a,l)=>a+l.reduce((b,s)=>b+s[0].length,0),0);let budget=Math.floor(E.outQ(P(t,25.1,26.0))*tot);
+    X.font=font(28,500,F.mono);
+    all.forEach((ln,li)=>{let cx=x+40;const y0=y+100+li*52;ln.forEach(([s,c])=>{const sh=s.slice(0,Math.max(0,budget));budget-=s.length;X.fillStyle=c;X.fillText(sh,cx,y0);cx+=X.measureText(s).width})});
+    X.restore()}
+  X.restore();
+}
+
+/* =========================================================
+   장면 4 — 검증 (26.0 – 31.9) · 다크
+   ========================================================= */
+const ISSUES=[['지적 1','점수 없는 앱도','‘유사 앱’처럼 남는다'],['지적 2','중괄호가 겹치면','오류 원인이 안 보인다'],['지적 3','일부 검색 실패가','조용히 묻힌다']];
+function sVerify(t){
+  X.save();
+  const cols=[C.blue,C.white];const es=[0,1,2].map(k=>E.io5(P(t,26.0+k*.07,26.5+k*.07))*(W+500));
+  for(let k=0;k<2;k++){X.fillStyle=cols[k];X.beginPath();X.moveTo(0,0);X.lineTo(es[k],0);X.lineTo(es[k]-300,H);X.lineTo(0,H);X.closePath();X.fill()}
+  X.beginPath();X.moveTo(0,0);X.lineTo(es[2],0);X.lineTo(es[2]-300,H);X.lineTo(0,H);X.closePath();X.clip();
+  bg(C.ink);dotGrid('rgba(255,255,255,0.045)',48,1.2);
+  const ex=E.inC(P(t,31.0,31.5));
+  tag(140,150,'04  검증',P(t,26.45,26.85));
+  kText('AI 코드 리뷰',140,350,120,{t,t0:26.5,t1:31.0,fam:F.disp,w:400,color:C.white,align:'left',stag:.04,ls:0});
+  kText('3건의 지적을 찾아 고쳤다',150,440,66,{t,t0:26.75,t1:31.05,fam:F.pen,w:400,color:C.blue2,align:'left',stag:.025});
+  ISSUES.forEach((s,i)=>{
+    const t0=26.85+i*.2;const p=P(t,t0,t0+.4);if(p<=0)return;
+    const x=140+i*570,y=520,w=510,h=340;
+    const fixT=28.95+i*.42;const fx=E.outC(P(t,fixT,fixT+.25));
+    const yy=lerp(-500,y,E.outBo(p))+ex*900*(1+i*.2);const rot=(1-E.outB(p))*(i-1)*.4+ex*(i-1)*.3+(fx>0?(i-1)*-.02:0)+(i-1)*.02;
+    X.save();X.translate(x+w/2,yy+h/2);X.rotate(rot);X.translate(-(x+w/2),-(yy+h/2));
+    neoCard(x,yy,w,h,mixHex(C.red,C.blue,fx),C.white,C.ink,16,10);
+    X.font=font(22,700,F.mono);X.fillStyle=mixHex(C.red,C.blue,fx);X.fillText(s[0],x+36,yy+56);
+    X.font=font(40,900,F.sans);X.fillStyle=C.ink;X.fillText(s[1],x+36,yy+140);X.fillText(s[2],x+36,yy+196);
+    BOIL=Math.floor(t*8);const zp=E.outC(P(t,t0+.35,t0+.75));if(zp>0){X.save();X.globalAlpha*=1-fx*.85;pen(C.red,5);const pts=[];for(let k=0;k<=16;k++)pts.push([x+36+k*24,yy+226+(k%2?10:-6)]);strokePts(wob(pts,i*7,1.2,12),zp);X.restore()}
+    // 수정 도장
+    if(fx>0){const sp=E.outB(P(t,fixT,fixT+.3));X.save();X.translate(x+w-130,yy+h-70);X.rotate(-.12);X.scale(1.6-sp*.6,1.6-sp*.6);X.globalAlpha*=clamp(sp*2);
+      X.strokeStyle=C.blue;X.lineWidth=5;rr(-100,-36,200,72,10);X.stroke();X.fillStyle=C.blue;X.font=font(52,400,F.pen);X.textAlign='center';X.textBaseline='middle';X.fillText('수정 완료',0,3);X.restore()}
+    X.restore();
+  });
+  X.restore();
+}
+
+/* =========================================================
+   장면 5 — 시연 (31.4 – 36.9) · 화이트보드 체크리스트
+   ========================================================= */
+const TESTS=[
+  ['영수증 사진 → 지출 자동 분류 → 예산 알림 가계부 앱','키워드로 앱스토어 검색'],
+  ['초등 영어 단어 학습 · 오답 복습 · 다음 문제 추천 앱','유사 앱 2~3개 비교'],
+  ['( 빈 입력 )','안내만, 호출 없음'],
+  ['“어제 저녁 하늘이 붉게 물들어 참 예뻤다.”','아이디어 다시 입력 안내']];
+function sDemo(t){
+  X.save();
+  const e=E.io5(P(t,31.4,31.95))*(W+300);
+  X.fillStyle=C.blue;X.fillRect(0,0,e,H);
+  const e2=E.io5(P(t,31.48,32.02))*(W+300);X.beginPath();X.rect(0,0,e2,H);X.clip();
+  bg(C.paper);dotGrid('rgba(17,17,17,0.06)',36,1.3);BOIL=Math.floor(t*8);
+  tag(140,150,'05  시연',P(t,31.9,32.3));
+  kText('테스트 입력 4개',440,172,72,{t,t0:32.0,fam:F.pen,w:400,color:C.ink,align:'left',stag:.04});
+  TESTS.forEach((r,i)=>{
+    const t0=32.15+i*.62;const p=P(t,t0,t0+.4);if(p<=0)return;const y=330+i*160;
+    X.save();X.globalAlpha*=clamp(p*2);X.translate((1-E.outE(p))*80,0);
+    pen(C.blue,4.5);strokePts(circlePts(190,y-12,34,32,i*5,1.08),E.outC(p));
+    X.font=font(52,400,F.pen);X.fillStyle=C.blue;X.textAlign='center';X.fillText(String(i+1),190,y+5);X.textAlign='left';
+    X.font=font(32,500,F.sans);X.fillStyle=i===2?'#999':C.ink;X.fillText(r[0],260,y);
+    arrow(1150,y-12,1230,y-12,i*3+400,E.outC(P(t,t0+.2,t0+.45)),C.blue,4);
+    X.font=font(52,400,F.pen);X.fillStyle=C.blue;X.fillText(r[1],1250,y+4);
+    pen(C.line,3);strokePts(wob([[150,y+62],[1780,y+64]],i*11+50,1.5,40),E.outC(p));
+    X.restore();
+    const cp=E.outC(P(t,t0+.45,t0+.7));if(p>0){sketchBox(1700,y-48,64,64,i*13+70,E.outC(p),{fill:C.white,lw:4})}
+    check(1734,y-18,46,cp,C.blue,8);
+  });
+  // 4/4 도장
+  const sp=E.outB(P(t,34.85,35.2));
+  if(sp>0){X.save();X.translate(1580,170);X.rotate(-.1);X.scale(1.8-sp*.8,1.8-sp*.8);X.globalAlpha*=clamp(sp*2);
+    pen(C.blue,6);strokePts(circlePts(0,0,170,78,91,1.12),1);X.font=font(84,400,F.pen);X.fillStyle=C.blue;X.textAlign='center';X.textBaseline='middle';X.fillText('4 / 4 통과',0,6);X.restore()}
+  X.restore();
+}
+
+/* =========================================================
+   장면 6 — 마무리 (36.5 – 40)
+   ========================================================= */
+function sOutro(t){
+  X.save();
+  const r=E.ioC(P(t,36.5,37.05))*2200;if(r<2200)circleClip(1580,170,r);
+  bg(C.ink);dotGrid('rgba(255,255,255,0.05)',48,1.2);
+  const g=X.createRadialGradient(960,520,0,960,520,950);g.addColorStop(0,'rgba(41,41,255,.3)');g.addColorStop(1,'rgba(41,41,255,0)');X.fillStyle=g;X.fillRect(0,0,W,H);
+  const hit=37.35;
+  if(t<hit){const f=E.inQ(P(t,36.95,hit));drop(960,lerp(-120,540,f),26,C.blue2,1-.15*f,1+.35*f)}
+  ripples(t,hit,960,540,C.blue2,1200,4,8);splash(t,hit,960,540,C.blue2,32,9);
+  kText('이미 나온 앱이 있을까?',960,560,150,{t,t0:37.4,fam:F.disp,w:400,colorFn:i=>i===6?C.blue2:C.white,stag:.04,dur:.7,ls:-.01});
+  BOIL=Math.floor(t*8);pen(C.blue2,7);const up=E.outC(P(t,38.0,38.5));if(up>0)strokePts(wob([[560,605],[960,612],[1360,600],[1330,618]],5,2,30),up);
+  fadeText('아이디어를 넣으면, 비슷한 앱을 찾아 비교해 드립니다.',960,700,40,F.sans,C.soft,P(t,38.2,38.6),'center',500);
+  fadeText('아이디어 트래커',960,800,30,F.mono,C.blue2,P(t,38.5,38.9),'center',700,6);
+  spiral(330,260,30,3,E.outC(P(t,38.3,38.9)),C.blue2);spiral(1600,860,24,6,E.outC(P(t,38.4,39.0)),C.blue2);
+  X.restore();
+}
+
+/* =========================================================
+   합성 · 카메라 흔들림 · HUD · 그레인
+   ========================================================= */
+const SCENES=[[0,4.4,sIntro],[3.8,10.95,sProblem],[10.4,18.5,sSolve],[17.9,26.6,sBuild],[26.0,31.95,sVerify],[31.4,37.1,sDemo],[36.5,40.01,sOutro]];
+const HITS=[[1.98,14],[4.25,6],[10.95,8],[18.4,6],[26.5,8],[27.0,10],[27.2,10],[27.4,10],[28.95,6],[29.37,6],[29.79,6],[34.95,10],[37.35,16]];
+function shake(t){let a=0;for(const [h,k] of HITS)if(t>=h)a+=k*Math.exp(-(t-h)*10);return {x:Math.sin(t*93.1)*a,y:Math.cos(t*71.7)*a,z:a*.0011}}
+function drawWorld(t){
+  X.save();X.fillStyle='#000';X.fillRect(0,0,W,H);
+  const s=shake(t);X.translate(960,540);X.scale(1+s.z,1+s.z);X.translate(-960+s.x,-540+s.y);
+  for(const [a,b,f] of SCENES)if(t>=a&&t<b){X.save();f(t);X.restore()}
+  X.restore();
+}
+const CH=[[0,'00 — 인트로'],[4.2,'01 — 문제'],[10.9,'02 — 해결'],[18.3,'03 — 구현'],[26.4,'04 — 검증'],[31.9,'05 — 시연'],[36.9,'06 — 마무리']];
+function isLight(t){return (t>=4.3&&t<10.9)||(t>=18.35&&t<26.4)||(t>=31.95&&t<36.9)}
+function hud(t){
+  const a=P(t,0.4,1.0)*(1-P(t,39.0,39.6));if(a<=0)return;
+  const col=isLight(t)?'17,17,17':'242,242,239';
+  X.save();X.globalAlpha=a;X.strokeStyle=`rgba(${col},.5)`;X.fillStyle=`rgba(${col},.62)`;X.lineWidth=2;
+  const m=46,l=24;[[m,m,1,1],[W-m,m,-1,1],[m,H-m,1,-1],[W-m,H-m,-1,-1]].forEach(([x,y,sx,sy])=>{X.beginPath();X.moveTo(x,y+sy*l);X.lineTo(x,y);X.lineTo(x+sx*l,y);X.stroke()});
+  X.font=font(15,500,F.mono);X.letterSpacing='2px';X.textBaseline='middle';
+  X.textAlign='left';X.fillText('IDEA TRACKER — MOTION REEL',m+38,m+1);
+  const fr=Math.floor(t*60)%60,sc=Math.floor(t);X.textAlign='right';X.fillText(`TC 00:00:${String(sc).padStart(2,'0')}:${String(fr).padStart(2,'0')}`,W-m-38,m+1);
+  let ch=CH[0][1];for(const [s,n] of CH)if(t>=s)ch=n;X.textAlign='left';X.fillText(ch,m+38,H-m-1);
+  X.fillStyle=`rgba(${col},.18)`;X.fillRect(W-m-38-220,H-m-2,220,3);X.fillStyle=`rgba(${col},.75)`;X.fillRect(W-m-38-220,H-m-2,220*t/DUR,3);
+  X.restore();
+}
+// 결정적 그레인
+function mulberry(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const GRAIN=[];{const rnd=mulberry(42);for(let g=0;g<6;g++){const c=document.createElement('canvas');c.width=c.height=256;const cx=c.getContext('2d');const id=cx.createImageData(256,256);for(let i=0;i<id.data.length;i+=4){const v=128+(rnd()-.5)*110;id.data[i]=id.data[i+1]=id.data[i+2]=v;id.data[i+3]=255}cx.putImageData(id,0,0);GRAIN.push(c)}}
+function post(t){
+  const f=Math.floor(t*60);const g=GRAIN[f%6];
+  X.save();X.globalCompositeOperation='overlay';X.globalAlpha=.10;X.fillStyle=X.createPattern(g,'repeat');X.translate(-(R(f,1)*256|0),-(R(f,2)*256|0));X.fillRect(0,0,W+256,H+256);X.restore();
+  const v=X.createRadialGradient(960,540,520,960,540,1250);v.addColorStop(0,'rgba(0,0,0,0)');v.addColorStop(1,'rgba(0,0,0,.26)');X.fillStyle=v;X.fillRect(0,0,W,H);
+  const fo=P(t,39.45,40);if(fo>0){X.fillStyle=`rgba(0,0,0,${fo})`;X.fillRect(0,0,W,H)}
+}
+function renderFrame(t,n=3){
+  const shutter=1/120;
+  for(let k=0;k<n;k++){const tt=Math.max(0,t+(n>1?(k/(n-1)-.5)*shutter:0));X=SUB;drawWorld(tt);OUT.globalAlpha=1/(k+1);OUT.drawImage(subC,0,0)}
+  OUT.globalAlpha=1;X=OUT;post(t);hud(t);X=SUB;
+}
+window.renderFrame=renderFrame;
+
+/* ---------- 폰트 준비 ---------- */
+window.ready=(async()=>{
+  const txt=[...new Set(document.getElementById('main').textContent.replace(/\s+/g,''))].join('');
+  const specs=['400 80px "Black Han Sans"','400 80px "Nanum Pen Script"','400 80px "Noto Sans KR"','500 80px "Noto Sans KR"','700 80px "Noto Sans KR"','900 80px "Noto Sans KR"','500 80px "JetBrains Mono"','700 80px "JetBrains Mono"'];
+  await Promise.all(specs.map(s=>document.fonts.load(s,txt).catch(()=>null)));
+  await document.fonts.ready;return true;
+})();
+
+/* ---------- 미리보기 재생 ---------- */
+if(!new URLSearchParams(location.search).has('render')){
+  let playing=true,t0=performance.now(),off=0;const audio=new Audio('showreel_audio.wav');
+  const now=()=>playing?(off+(performance.now()-t0)/1000)%DUR:off;
+  window.ready.then(()=>{const loop=()=>{renderFrame(now(),1);requestAnimationFrame(loop)};loop()});
+  cv.addEventListener('click',()=>{if(playing){off=now();playing=false;audio.pause()}else{t0=performance.now();playing=true;audio.currentTime=off;audio.play().catch(()=>{})}});
+  addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const v=now()+(e.key==='ArrowRight'?2:-2);off=(v+DUR)%DUR;t0=performance.now();audio.currentTime=off}});
+} else document.getElementById('hint').remove();
+</script>
+</body>
+</html>
