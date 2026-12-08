@@ -1,2 +1,11 @@
 Solar 응답 JSON 파싱 오류 기록
 오류가 발생하면 시간, 처리 단계, JSON 오류 위치와 원인을 이 파일에 추가합니다. Solar 응답 원문은 기록하지 않습니다.
+
+[2026-12-08 16:05:48 +0900] 앱 유사도 계산
+JSON 객체에서 필수 항목 누락: results
+
+[2026-12-08 16:18:23 +0900] 앱 유사도 계산 일부 누락 진단
+{"candidate_count": 221, "returned_items_count": 129, "valid_score_count": 125, "missing_score_count": 96, "max_tokens": 6630, "finish_reason": "stop", "usage": {"prompt_tokens": 95422, "completion_tokens": 2968, "total_tokens": 98390}}
+
+[2026-12-08 16:20:51 +0900] 앱 유사도 계산 일부 누락 진단
+{"candidate_count": 221, "returned_items_count": 183, "valid_score_count": 179, "missing_score_count": 42, "max_tokens": 6630, "finish_reason": "stop", "usage": {"prompt_tokens": 95422, "completion_tokens": 4210, "total_tokens": 99632}}

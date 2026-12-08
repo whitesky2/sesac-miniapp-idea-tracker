@@ -71,6 +71,20 @@ def parse_solar_json_object(content, operation, expected_keys=()):
             valid_objects.append(parsed)
 
     if valid_objects:
+        missing_keys = [
+            key for key in expected_keys if key not in valid_objects[0]
+        ]
+        response_keys = sorted(valid_objects[0].keys())
+        detail = (
+            "JSON 객체에서 필수 항목 누락: " + ", ".join(missing_keys)
+            + "; 응답 JSON 키: " + (", ".join(response_keys) or "없음")
+            if missing_keys
+            else ""
+        )
+        if detail:
+            logged = log_solar_json_error(operation, detail)
+            log_notice = "자세한 내용은 log.txt를 확인해 주세요." if logged else "log.txt에 오류를 기록하지 못했습니다."
+            raise SolarJSONParseError(f"{detail}. {log_notice}")
         return valid_objects[0]
 
     if parse_errors:
@@ -148,7 +162,7 @@ def search_app_store(keywords):
                     "term": term,
                     "entity": "software",
                     "country": "kr",
-                    "limit": 20,
+                    "limit": 200,
                 },
                 timeout=15,
             )
@@ -210,6 +224,7 @@ def rank_app_results(idea, apps):
                 "각 앱의 앱스토어 설명과 사용자 아이디어에 실제로 적힌 기능만 근거로 0~100 정수 점수를 매긴다. "
                 "점수는 기능과 해결하려는 문제의 겹치는 정도를 나타내며, 앱 이름만으로 추측하지 않는다. "
                 "설명이 부족하면 해당 앱은 결과에서 제외한다. "
+                "입력된 모든 앱을 results에 각각 한 번씩 포함하고 track_id를 입력과 동일하게 반환한다. "
                 '반드시 JSON 객체 하나만 반환한다. 형식: {"results":[{"track_id":"앱 ID","similarity":0}]}'
             ),
         },
@@ -220,11 +235,73 @@ def rank_app_results(idea, apps):
             ),
         },
     ]
-    result = chat(messages, model=MODEL, temperature=0.1, max_tokens=1200)
-    analysis = parse_ai_json(result, "앱 유사도 계산", ("results",))
+    result = chat(
+        messages,
+        model=MODEL,
+        temperature=0.1,
+        max_tokens=max(1200, len(candidates) * 30),
+        response_format={
+            "type": "json_schema",
+            "json_schema": {
+                "name": "app_similarity_scores",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "results": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "track_id": {"type": "string"},
+                                    "similarity": {"type": "integer"},
+                                },
+                                "required": ["track_id", "similarity"],
+                                "additionalProperties": False,
+                            },
+                        }
+                    },
+                    "required": ["results"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+    )
+    try:
+        analysis = parse_ai_json(result, "앱 유사도 계산", ("results",))
+    except SolarJSONParseError:
+        choices = result.get("choices") if isinstance(result, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else {}
+        message = choice.get("message") if isinstance(choice, dict) else {}
+        message = message if isinstance(message, dict) else {}
+        usage = result.get("usage") if isinstance(result, dict) else {}
+        usage = usage if isinstance(usage, dict) else {}
+        content = message.get("content")
+        diagnostic = {
+            "candidate_count": len(candidates),
+            "request_content_chars": len(messages[-1]["content"]),
+            "max_tokens": max(1200, len(candidates) * 30),
+            "model": result.get("model"),
+            "finish_reason": choice.get("finish_reason"),
+            "message_keys": sorted(message.keys()),
+            "content_chars": len(content) if isinstance(content, str) else None,
+            "usage": {
+                key: usage[key]
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+                if key in usage
+            },
+        }
+        log_solar_json_error(
+            "앱 유사도 계산 진단",
+            json.dumps(diagnostic, ensure_ascii=False),
+        )
+        raise
     ranked_items = analysis.get("results")
     if not isinstance(ranked_items, list):
-        raise ValueError("일치율 분석 결과 형식이 올바르지 않습니다")
+        detail = "일치율 분석 결과의 results 항목이 배열이 아닙니다."
+        logged = log_solar_json_error("앱 유사도 계산", detail)
+        log_notice = "자세한 내용은 log.txt를 확인해 주세요." if logged else "log.txt에 오류를 기록하지 못했습니다."
+        raise SolarJSONParseError(f"{detail} {log_notice}")
 
     score_by_id = {}
     for item in ranked_items:
@@ -234,6 +311,31 @@ def rank_app_results(idea, apps):
         score = item.get("similarity")
         if track_id and isinstance(score, (int, float)) and not isinstance(score, bool):
             score_by_id[track_id] = max(0, min(100, round(score)))
+
+    candidate_ids = {candidate["track_id"] for candidate in candidates}
+    missing_score_count = len(candidate_ids - score_by_id.keys())
+    if missing_score_count:
+        choices = result.get("choices") if isinstance(result, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else {}
+        usage = result.get("usage") if isinstance(result, dict) else {}
+        usage = usage if isinstance(usage, dict) else {}
+        diagnostic = {
+            "candidate_count": len(candidates),
+            "returned_items_count": len(ranked_items),
+            "valid_score_count": len(score_by_id),
+            "missing_score_count": missing_score_count,
+            "max_tokens": max(1200, len(candidates) * 30),
+            "finish_reason": choice.get("finish_reason") if isinstance(choice, dict) else None,
+            "usage": {
+                key: usage[key]
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+                if key in usage
+            },
+        }
+        log_solar_json_error(
+            "앱 유사도 계산 일부 누락 진단",
+            json.dumps(diagnostic, ensure_ascii=False),
+        )
 
     ordered = [
         {**app, "similarity_score": score_by_id.get(str(app.get("trackId", "")))}
@@ -318,7 +420,10 @@ def run_feature(feature, *inputs):
             return feature(*inputs)
     except SolarJSONParseError as error:
         st.error(str(error))
-    except (KeyError, IndexError, ValueError):  # 답이 예상과 다른 모양일 때
+    except (KeyError, IndexError, ValueError) as error:  # 답이 예상과 다른 모양일 때
+        operation = getattr(feature, "__name__", "AI 기능")
+        detail = f"{type(error).__name__}: {error}"
+        log_solar_json_error(operation, detail)
         st.error("답변에 오류가 있습니다. 잠시 뒤 다시 누릅니다.")
     except requests.RequestException as error:
         st.error(error_text(error))
