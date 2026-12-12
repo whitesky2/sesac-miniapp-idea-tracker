@@ -9,3 +9,15 @@ JSON 객체에서 필수 항목 누락: results
 
 [2026-12-08 16:20:51 +0900] 앱 유사도 계산 일부 누락 진단
 {"candidate_count": 221, "returned_items_count": 183, "valid_score_count": 179, "missing_score_count": 42, "max_tokens": 6630, "finish_reason": "stop", "usage": {"prompt_tokens": 95422, "completion_tokens": 4210, "total_tokens": 99632}}
+
+[2026-12-12 12:32:20 +0900] 앱 유사도 계산
+JSON 객체에서 필수 항목 누락: results; 응답 JSON 키: similarity, track_id
+
+[2026-12-12 12:32:20 +0900] 앱 유사도 계산 진단
+{"candidate_count": 226, "request_content_chars": 247132, "max_tokens": 6780, "model": "solar-mini-4-5-261203", "finish_reason": "length", "message_keys": ["content", "role"], "content_chars": 14247, "usage": {"prompt_tokens": 97350, "completion_tokens": 6780, "total_tokens": 104130}}
+
+[2026-12-12 12:32:46 +0900] 앱 유사도 계산
+JSON 객체에서 필수 항목 누락: results; 응답 JSON 키: similarity, track_id
+
+[2026-12-12 12:32:46 +0900] 앱 유사도 계산 진단
+{"candidate_count": 226, "request_content_chars": 247132, "max_tokens": 6780, "model": "solar-mini-4-5-261203", "finish_reason": "length", "message_keys": ["content", "role"], "content_chars": 14247, "usage": {"prompt_tokens": 97350, "completion_tokens": 6780, "total_tokens": 104130}}

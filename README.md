@@ -189,6 +189,12 @@ def feature_2(idea, app):
 - [v] 아래 "프롬프트와 수정 이력" 표에 기록이 쌓였습니다
 - [v] 저장소에 API 키가 없습니다
 
+## STEP 2 기법 적용
+
+- 적용한 기법:
+- 적용한 곳(파일과 함수):
+- 달라진 점:
+
 ## 프롬프트와 수정 이력
 
 Codex 가 파일을 바꿀 때마다 아래 표에 한 줄씩 더합니다(AGENTS.md 의 README 자동 기록 규칙).
@@ -250,6 +256,7 @@ Codex 가 파일을 바꿀 때마다 아래 표에 한 줄씩 더합니다(AGENT
 | 2026-12-08 | 앱스토어 키워드별 검색 결과 확대 | `app.py`, `README.md` | 키워드별 limit을 최대 200으로 높이고, 중복 제거 후 한 번에 분석하도록 응답 토큰 상한도 후보 수에 맞춰 조정 |
 | 2026-12-08 | 일치율 응답 형식 오류 보완 | `app.py`, `README.md` | Solar 유사도 응답을 JSON Schema로 제한하고 필수 항목 누락 및 응답 구조 오류를 log.txt에 기록 |
 | 2026-12-08 | Solar 일치율 응답 진단 정보 추가 | `app.py`, `README.md`, `log.txt` | 필수 항목 누락과 일부 점수 누락 시 앱 수·응답 종료 사유·토큰 사용량만 기록해 원문이나 민감한 값 없이 원인 조사 |
+| 2026-12-12 | AI·서버 응답 처리 로직을 `features.py`로 분리 | `app.py`, `features.py`, `docs/superpowers/specs/2026-12-12-features-module-design.md`, `docs/superpowers/plans/2026-12-12-features-module.md` | 프롬프트·응답 파싱·로그·스토어 검색·AI 분석·오류 해석을 기능 모듈로 옮기고 Streamlit 호출부는 `app.py`에 유지 |
 
 ## 참조 링크
 
