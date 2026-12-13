@@ -1,25 +1,32 @@
 """AI 응답과 앱스토어 서버 응답을 처리하는 기능 모듈입니다."""
 import json
+import os
 from datetime import datetime
 from pathlib import Path
+from dotenv import load_dotenv
+from langchain_upstage import ChatUpstage
+from langchain_core.messages import HumanMessage, SystemMessage
+from model.feature1_response import Feature1Response
+from model.feature2_response import Feature2Response
+from model.rank_app_response import RankAppResponse
 
 import requests
 
 from solar import chat
 
-
-SYSTEM_PROMPT = (
-    "너는 앱 아이디어 검색을 준비하는 도우미다. 입력이 앱 또는 서비스 아이디어인지 판별한다. "
-    "아이디어라면 입력에 실제로 담긴 핵심 개념에서 한국어 검색어를 1~3개 뽑는다. "
-    "각 검색어는 서로 독립적으로 검색할 수 있는 짧은 2~3어절 조합으로 만들고, 입력 문장 전체를 복사하지 않는다. "
-    "아이디어가 아니면 is_app_idea 를 false로 하고 keywords 는 빈 배열로 둔다. "
-    '반드시 JSON 객체 하나만 반환한다. 형식: {"is_app_idea": true, "keywords": ["키워드"]}. '
-    "입력에 없는 기능이나 사실은 추가하지 않는다."
-)
 MODEL = "solar-mini-4-5"
 TEMPERATURE = 0.3  # 낮을수록 같은 입력에 비슷한 답이 나옵니다
 MAX_TOKENS = 300  # 답 길이의 상한(토큰 수). 작으면 답이 중간에 잘립니다
 APP_STORE_SEARCH_URL = "https://itunes.apple.com/search"
+
+load_dotenv(".env", override=True)
+
+API_KEY = os.getenv("UPSTAGE_API_KEY")
+if API_KEY:
+    llm = ChatUpstage(model="solar-mini-4-5", base_url="https://api.upstage.ai/v1", api_key=API_KEY, temperature=TEMPERATURE)
+    print("LLM 준비 완료")
+else:
+    print(".env 파일에 UPSTAGE_API_KEY=키 한 줄을 적고 저장한 뒤 이 셀을 다시 실행합니다.")
 
 class SolarJSONParseError(ValueError):
     """Solar 응답의 JSON을 읽지 못했을 때 표시할 오류입니다."""
@@ -103,29 +110,24 @@ def parse_solar_json_object(content, operation, expected_keys=()):
 
 # 키워드를 뽑는 함수
 def feature_1(text):
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": text},
-    ]
-    # 내가 설명한 아이디어 텍스트에서 검색어 3개를 뽑는 chat
-    result = chat(messages, model=MODEL, temperature=TEMPERATURE, max_tokens=MAX_TOKENS)
-    content = result["choices"][0]["message"]["content"]
-    analysis = parse_solar_json_object(
-        content, "아이디어 판별·검색어 추출", ("is_app_idea", "keywords")
-    )
-    if not isinstance(analysis, dict) or not isinstance(analysis.get("is_app_idea"), bool):
-        raise ValueError("응답 형식이 올바르지 않습니다")
+    SYSTEM_PROMPT = """
+    [역할]
+    당신은 앱 아이디어 검색을 준비하는 도우미입니다. 입력이 앱 또는 서비스 아이디어인지 판별합니다.
 
-    keywords = analysis.get("keywords")
-    if not isinstance(keywords, list):
-        raise ValueError("응답에 검색 키워드가 없습니다")
-    analysis["keywords"] = list(
-        dict.fromkeys(
-            " ".join(keyword.split()[:3])
-            for keyword in keywords
-            if isinstance(keyword, str) and keyword.strip()
-        )
-    )[:3]
+    [배경]
+    결과를 받아보는 사람은 예비 창업자 또는 앱 서비스를 기획중인 기획자입니다.
+
+    [할 일]
+    사용자가 입력한 텍스트가 아이디어라면 입력에 실제로 담긴 핵심 개념에서 한국어 검색어를 1~3개 뽑습니다.
+
+    [출력 형식]
+    - 각 검색어는 서로 독립적으로 검색할 수 있는 짧은 2~3어절 조합으로 만들고, 입력 문장 전체를 복사하지 않습니다.
+    - 입력에 없는 기능이나 사실은 추가하지 않습니다.
+    """
+
+    info_llm = llm.with_structured_output(Feature1Response)
+    analysis = info_llm.invoke([SystemMessage(SYSTEM_PROMPT), HumanMessage(text)])
+
     return analysis
 
 
@@ -206,121 +208,45 @@ def rank_app_results(idea, apps):
     if not candidates:
         return [{**app, "similarity_score": None} for app in apps]
 
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "너는 앱 아이디어와 앱스토어 검색 결과의 유사도를 비교한다. "
-                "각 앱의 앱스토어 설명과 사용자 아이디어에 실제로 적힌 기능만 근거로 0~100 정수 점수를 매긴다. "
-                "점수는 기능과 해결하려는 문제의 겹치는 정도를 나타내며, 앱 이름만으로 추측하지 않는다. "
-                "설명이 부족하면 해당 앱은 결과에서 제외한다. "
-                "입력된 모든 앱을 results에 각각 한 번씩 포함하고 track_id를 입력과 동일하게 반환한다. "
-                '반드시 JSON 객체 하나만 반환한다. 형식: {"results":[{"track_id":"앱 ID","similarity":0}]}'
-            ),
-        },
-        {
-            "role": "user",
-            "content": json.dumps(
-                {"idea": idea, "apps": candidates}, ensure_ascii=False
-            ),
-        },
-    ]
-    result = chat(
-        messages,
-        model=MODEL,
-        temperature=0.1,
-        max_tokens=max(1200, len(candidates) * 30),
-        response_format={
-            "type": "json_schema",
-            "json_schema": {
-                "name": "app_similarity_scores",
-                "strict": True,
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "results": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "track_id": {"type": "string"},
-                                    "similarity": {"type": "integer"},
-                                },
-                                "required": ["track_id", "similarity"],
-                                "additionalProperties": False,
-                            },
-                        }
-                    },
-                    "required": ["results"],
-                    "additionalProperties": False,
-                },
-            },
-        },
-    )
-    try:
-        analysis = parse_ai_json(result, "앱 유사도 계산", ("results",))
-    except SolarJSONParseError:
-        choices = result.get("choices") if isinstance(result, dict) else None
-        choice = choices[0] if isinstance(choices, list) and choices else {}
-        message = choice.get("message") if isinstance(choice, dict) else {}
-        message = message if isinstance(message, dict) else {}
-        usage = result.get("usage") if isinstance(result, dict) else {}
-        usage = usage if isinstance(usage, dict) else {}
-        content = message.get("content")
-        diagnostic = {
-            "candidate_count": len(candidates),
-            "request_content_chars": len(messages[-1]["content"]),
-            "max_tokens": max(1200, len(candidates) * 30),
-            "model": result.get("model"),
-            "finish_reason": choice.get("finish_reason"),
-            "message_keys": sorted(message.keys()),
-            "content_chars": len(content) if isinstance(content, str) else None,
-            "usage": {
-                key: usage[key]
-                for key in ("prompt_tokens", "completion_tokens", "total_tokens")
-                if key in usage
-            },
-        }
-        log_solar_json_error(
-            "앱 유사도 계산 진단",
-            json.dumps(diagnostic, ensure_ascii=False),
-        )
-        raise
-    ranked_items = analysis.get("results")
-    if not isinstance(ranked_items, list):
-        detail = "일치율 분석 결과의 results 항목이 배열이 아닙니다."
-        logged = log_solar_json_error("앱 유사도 계산", detail)
-        log_notice = "자세한 내용은 log.txt를 확인해 주세요." if logged else "log.txt에 오류를 기록하지 못했습니다."
-        raise SolarJSONParseError(f"{detail} {log_notice}")
+    SYSTEM_PROMPT = """
+    [역할]
+    당신은 앱 아이디어와 앱스토어 검색 결과의 유사도를 비교하는 역할입니다.
+
+    [배경]
+    결과를 받아보는 사람은 예비 창업자나 서비스 기획자입니다.
+
+    [할 일]
+    앱 아디이어와 각 앱의 앱스토어 설명에 실제로 적힌 기능만 근거로 0~100 정수 점수를 매깁니다.
+
+    [출력 형식]
+    - 점수는 기능과 해결하려는 문제의 겹치는 정도를 나타내며, 앱 이름만으로 추측하지 않습니다.
+    - 입력된 각 앱을 results에 한 번씩 포함하고 track_id는 입력과 동일하게 반환합니다.
+    - 앱 설명에 근거해 점수를 매기며, 앱 이름만으로 추측하지 않습니다.
+    - 설명이 부족하면 해당 앱은 결과에서 제외합니다.
+    """
+
+    ranker = llm.with_structured_output(RankAppResponse)
+    response = ranker.invoke([
+        SystemMessage(SYSTEM_PROMPT),
+        HumanMessage(content=json.dumps(
+            {"idea": idea, "apps": candidates}, ensure_ascii=False
+        )),
+    ])
 
     score_by_id = {}
-    for item in ranked_items:
-        if not isinstance(item, dict):
-            continue
-        track_id = str(item.get("track_id", ""))
-        score = item.get("similarity")
-        if track_id and isinstance(score, (int, float)) and not isinstance(score, bool):
-            score_by_id[track_id] = max(0, min(100, round(score)))
+    for item in response.results:
+        track_id = item.track_id
+        if track_id:
+            score_by_id[track_id] = max(0, min(100, round(item.similarity)))
 
     candidate_ids = {candidate["track_id"] for candidate in candidates}
     missing_score_count = len(candidate_ids - score_by_id.keys())
     if missing_score_count:
-        choices = result.get("choices") if isinstance(result, dict) else None
-        choice = choices[0] if isinstance(choices, list) and choices else {}
-        usage = result.get("usage") if isinstance(result, dict) else {}
-        usage = usage if isinstance(usage, dict) else {}
         diagnostic = {
             "candidate_count": len(candidates),
-            "returned_items_count": len(ranked_items),
+            "returned_items_count": len(response.results),
             "valid_score_count": len(score_by_id),
             "missing_score_count": missing_score_count,
-            "max_tokens": max(1200, len(candidates) * 30),
-            "finish_reason": choice.get("finish_reason") if isinstance(choice, dict) else None,
-            "usage": {
-                key: usage[key]
-                for key in ("prompt_tokens", "completion_tokens", "total_tokens")
-                if key in usage
-            },
         }
         log_solar_json_error(
             "앱 유사도 계산 일부 누락 진단",
@@ -343,46 +269,43 @@ def rank_app_results(idea, apps):
 
 
 def feature_2(idea, app):
+    SYSTEM_PROMPT = """
+    [역할]
+    당신은 앱 기획 비교 분석가입니다.
+
+    [배경]
+    결과를 받는 사람은 예비 창업자 또는 서비스 기획자
+
+    [할 일]
+    제공된 아이디어 데이터와 앱 설명을 근거로 얼마나 유사한 서비스인지 분석합니다.
+
+    [출력 형식]
+    - 앱 설명에 없는 기능, 사실, 장점은 추측하지 않는다. 확인할 수 없으면 해당 배열을 비우고 reason에 이유를 쓴다.
+    - 각 배열 항목은 짧은 한국어 문장으로 작성하고, 공통점과 차이점을 구체적으로 비교한다.
+    - 반드시 JSON 객체 하나만 반환한다. 형식: {"key_features":["주요 기능"],"common_points":["공통점"],"differences":["차이점"],"reason":""}'
+    """
+
     description = str(app.get("description", "")).strip()
     if not description:
         return None
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "너는 앱 기획 비교 분석가다. 제공된 사용자 아이디어와 한국 애플 앱스토어의 앱 설명만 근거로 분석한다. "
-                "앱 설명에 없는 기능, 사실, 장점은 추측하지 않는다. 확인할 수 없으면 해당 배열을 비우고 reason에 이유를 쓴다. "
-                "각 배열 항목은 짧은 한국어 문장으로 작성하고, 공통점과 차이점을 구체적으로 비교한다. "
-                '반드시 JSON 객체 하나만 반환한다. 형식: {"key_features":["주요 기능"],"common_points":["공통점"],"differences":["차이점"],"reason":""}'
-            ),
-        },
-        {
-            "role": "user",
-            "content": json.dumps(
+
+    feature2_llm = llm.with_structured_output(Feature2Response)
+    response = feature2_llm.invoke([
+            SystemMessage(SYSTEM_PROMPT),
+            HumanMessage(content=json.dumps(
                 {
-                    "idea": idea,
-                    "app": {
-                        "name": app.get("trackName", ""),
-                        "description": description[:5000],
-                    },
+                    'idea': idea,
+                    'app': {
+                        'name': app.get("trackName", ""),
+                        'description': description[:5000]
+                    }
                 },
-                ensure_ascii=False,
-            ),
-        },
-    ]
-    result = chat(messages, model=MODEL, temperature=0.2, max_tokens=700)
-    analysis = parse_ai_json(
-        result, "앱 주요 기능·공통점·차이점 분석",
-        ("key_features", "common_points", "differences"),
+                ensure_ascii=False
+            ))
+        ]
     )
-    for key in ("key_features", "common_points", "differences"):
-        values = analysis.get(key)
-        if not isinstance(values, list):
-            raise ValueError("비교 분석 결과 형식이 올바르지 않습니다")
-        analysis[key] = [value.strip() for value in values if isinstance(value, str) and value.strip()][:4]
-    reason = analysis.get("reason", "")
-    analysis["reason"] = reason.strip() if isinstance(reason, str) else ""
-    return analysis
+
+    return response
 
 
 def error_text(error):

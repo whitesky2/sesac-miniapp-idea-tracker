@@ -39,7 +39,7 @@ def run_feature(feature, *inputs):
         operation = getattr(feature, "__name__", "AI 기능")
         detail = f"{type(error).__name__}: {error}"
         log_solar_json_error(operation, detail)
-        st.error("답변에 오류가 있습니다. 잠시 뒤 다시 누릅니다.")
+        st.error("앱 아이디어 입력이 아닙니다. 다시 시도하여 주십시오.")
     except requests.RequestException as error:
         st.error(error_text(error))
     return None
@@ -279,11 +279,11 @@ def render_comparison_page():
     elif comparison is None:
         empty_message = "비교 결과를 불러오지 못했습니다. 검색 결과로 돌아가 다시 시도해 주세요."
     else:
-        empty_message = comparison.get("reason") or "앱스토어 설명에서 확인할 수 있는 내용이 부족합니다."
+        empty_message = comparison.reason or "앱스토어 설명에서 확인할 수 있는 내용이 부족합니다."
 
-    feature_points = comparison["key_features"] if comparison else []
-    common_points = comparison["common_points"] if comparison else []
-    difference_points = comparison["differences"] if comparison else []
+    feature_points = comparison.key_features if comparison else []
+    common_points = comparison.common_points if comparison else []
+    difference_points = comparison.differences if comparison else []
     st.markdown(
         f'<div class="comparison-page"><p class="comparison-kicker">비교 결과 · 한국 애플 앱스토어</p>'
         f'<h1>{app_name}</h1><p class="comparison-subtitle">앱 설명을 확인하고 내 아이디어와 비교했어요.</p>'
@@ -307,7 +307,7 @@ def render_comparison_page():
 def render_search_results(search_result):
     apps = search_result["apps"]
     analysis = search_result["analysis"]
-    keywords = analysis.get("keywords", [])
+    keywords = analysis.keywords
     keyword_html = "".join(
         f'<span class="keyword">{html.escape(keyword)}</span>' for keyword in keywords
     )
@@ -440,15 +440,16 @@ else:
             st.info("입력 칸이 비어 있습니다. 내용을 적은 뒤 다시 누릅니다.")
         else:
             analysis = run_feature(feature_1, text)
+
             if analysis:
-                if not analysis["is_app_idea"]:
+                if analysis.is_app_idea == False:
                     st.info("앱 또는 서비스 아이디어를 입력해 주세요. 입력 내용을 앱 아이디어로 판단하지 못했습니다.")
-                elif not analysis["keywords"]:
+                elif not analysis.keywords:
                     st.info("검색할 키워드를 찾지 못했습니다. 아이디어를 조금 더 구체적으로 적어 주세요.")
                 else:
                     try:
                         with st.spinner("한국 앱스토어에서 검색하고 있습니다"):
-                            apps = search_app_store(analysis["keywords"])
+                            apps = search_app_store(analysis.keywords)
                     except requests.RequestException:
                         st.error("애플 앱스토어에 연결하지 못했습니다. 잠시 뒤 다시 검색해 주세요.")
                         apps = None

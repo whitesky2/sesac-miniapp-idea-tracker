@@ -21,3 +21,18 @@ JSON 객체에서 필수 항목 누락: results; 응답 JSON 키: similarity, tr
 
 [2026-12-12 12:32:46 +0900] 앱 유사도 계산 진단
 {"candidate_count": 226, "request_content_chars": 247132, "max_tokens": 6780, "model": "solar-mini-4-5-261203", "finish_reason": "length", "message_keys": ["content", "role"], "content_chars": 14247, "usage": {"prompt_tokens": 97350, "completion_tokens": 6780, "total_tokens": 104130}}
+
+[2026-12-12 13:53:22 +0900] feature_1
+ValueError: 앱 아이디어가 아닙니다.
+
+[2026-12-12 14:01:40 +0900] 앱 유사도 계산 일부 누락 진단
+{"candidate_count": 48, "returned_items_count": 47, "valid_score_count": 46, "missing_score_count": 2, "max_tokens": 1440, "finish_reason": "stop", "usage": {"prompt_tokens": 20984, "completion_tokens": 943, "total_tokens": 21927}}
+
+[2026-12-12 15:23:50 +0900] 앱 유사도 계산 일부 누락 진단
+{"candidate_count": 48, "returned_items_count": 44, "valid_score_count": 44, "missing_score_count": 4, "max_tokens": 1440, "finish_reason": "stop", "usage": {"prompt_tokens": 20984, "completion_tokens": 883, "total_tokens": 21867}}
+
+[2026-12-12 15:54:50 +0900] 앱 유사도 계산 일부 누락 진단
+{"candidate_count": 48, "returned_items_count": 48, "valid_score_count": 46, "missing_score_count": 2}
+
+[2026-12-13 09:51:12 +0900] 앱 유사도 계산 일부 누락 진단
+{"candidate_count": 48, "returned_items_count": 47, "valid_score_count": 46, "missing_score_count": 2}

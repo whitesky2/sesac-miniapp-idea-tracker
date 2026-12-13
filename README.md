@@ -191,9 +191,13 @@ def feature_2(idea, app):
 
 ## STEP 2 기법 적용
 
-- 적용한 기법:
-- 적용한 곳(파일과 함수):
-- 달라진 점:
+- 적용한 기법: LangChain 호출(ChatUpstage), 프롬프트 엔지니어링(역할, 배경, 할일, 출력 형식 나누어서), 구조화 출력
+- 적용한 곳(파일과 함수): 
+    - AI 모델 호출 부분과 로직 처리 부분을 features.py 파일로 분리
+    - features.py의 feature_1, feature2, rank_app_results 함수
+- 달라진 점: 
+    - 비교 분석한 점이 이전에는 답변이 구조화 되어 있지 않아서 답변으로 나오는 특징 및 공통점, 차이점의 갯수가 응답할 때마다 다른 경우가 많았음
+    - 구조화된 답변으로 최대 5개를 지정하여 많은 경우 5개의 답변 갯수가 나옴. (5개가 안될 경우는 예외)
 
 ## 프롬프트와 수정 이력
 
@@ -257,6 +261,9 @@ Codex 가 파일을 바꿀 때마다 아래 표에 한 줄씩 더합니다(AGENT
 | 2026-12-08 | 일치율 응답 형식 오류 보완 | `app.py`, `README.md` | Solar 유사도 응답을 JSON Schema로 제한하고 필수 항목 누락 및 응답 구조 오류를 log.txt에 기록 |
 | 2026-12-08 | Solar 일치율 응답 진단 정보 추가 | `app.py`, `README.md`, `log.txt` | 필수 항목 누락과 일부 점수 누락 시 앱 수·응답 종료 사유·토큰 사용량만 기록해 원문이나 민감한 값 없이 원인 조사 |
 | 2026-12-12 | AI·서버 응답 처리 로직을 `features.py`로 분리 | `app.py`, `features.py`, `docs/superpowers/specs/2026-12-12-features-module-design.md`, `docs/superpowers/plans/2026-12-12-features-module.md` | 프롬프트·응답 파싱·로그·스토어 검색·AI 분석·오류 해석을 기능 모듈로 옮기고 Streamlit 호출부는 `app.py`에 유지 |
+| 2026-12-12 | Feature1Response import 및 응답 처리 오류 수정 | `model/feature1_response.py`, `features.py` | 모델 파일에 `.py` 확장자를 추가하고 Pydantic 응답을 딕셔너리로 변환해 후속 검증에 전달 |
+| 2026-12-12 | Feature2Response 객체 반환 방식 적용 | `features.py`, `app.py` | 비교 분석 응답을 Pydantic 모델 객체로 반환하고 화면에서 모델 속성으로 읽도록 변경 |
+| 2026-12-12 | 앱 유사도 계산을 구조화된 출력으로 전환 | `features.py`, `model/rank_app_response.py` | 앱별 ID와 0~100 정수 점수 응답 모델을 추가하고 점수 매핑·정렬 흐름 유지 |
 
 ## 참조 링크
 
